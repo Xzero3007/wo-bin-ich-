@@ -17,16 +17,21 @@ changed. Regions are listed in `regions.json` (Köln, Berlin).
 
 ## Use
 
+Needs only Docker (on Unraid: built in, no Compose plugin needed).
+
 ```sh
-cp .env.example .env        # set DATA_DIR, PORT
-docker compose up -d        # file server on http://<server>:8088/
-./update.sh koeln           # build and publish Köln
+cp .env.example .env        # optional: DATA_DIR, PORT
+./update.sh koeln           # build and publish Köln, starts the file server
 ./update.sh berlin          # build and publish Berlin
 ```
 
+The file server (container `wo-bin-ich-serve`, nginx) answers on
+`http://<server>:8088/`; `manifest.json` lists the regions. `compose.yaml`
+does the same for those who prefer Docker Compose.
+
 On Unraid: put this folder on a share (for example
-`/mnt/user/appdata/wo-bin-ich/packager`) and add `./update.sh koeln` as a
-monthly job in the User Scripts plugin.
+`/mnt/user/appdata/wo-bin-ich/repo/packager`) and add `./update.sh koeln` as
+a monthly job in the User Scripts plugin.
 
 The first run downloads Planetiler's extra sources (water polygons, Natural
 Earth, about 1 GB) into `DATA_DIR/sources`; later runs reuse them.
@@ -43,9 +48,9 @@ point, then sorts by real distance. Categories (bar, gym, supermarket, …):
 
 ## State
 
-- Tested in a sandbox: `fetch` code path, `index`, `publish` and `serve`
-  with a made-up extract (search, diacritics, nearby cells, manifest,
-  nginx).
+- Tested in a sandbox: `update.sh` end to end with a made-up extract and
+  stand-ins for the download, map and routing steps (helper image, index,
+  manifest, file server).
 - Not tested yet (the sandbox could not pull their images): the `map`
   (Planetiler) and `routing` (Valhalla) steps. Check them on the server
   with `./update.sh koeln`.
