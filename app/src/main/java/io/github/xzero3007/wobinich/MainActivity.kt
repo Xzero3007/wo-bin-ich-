@@ -187,7 +187,8 @@ class MainActivity : ComponentActivity() {
     private fun showPlaces(list: List<Place>, sel: Place?, move: Boolean = true, fit: Boolean = false) {
         places = list
         picked = sel
-        val shown = if (sel != null && list.none { it.id == sel.id }) list + sel else list
+        // With one picked, only that one shows: a street's many numbers hid it.
+        val shown = if (sel != null) listOf(sel) else list
         val features = shown.map { p ->
             Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
                 addBooleanProperty("sel", p.id == sel?.id)
@@ -215,12 +216,17 @@ class MainActivity : ComponentActivity() {
     private fun showLocation(fix: Fix) {
         val location = when (fix) {
             is Fix.Found -> fix.location
+            is Fix.Old -> {
+                val ago = if (fix.minutes < 60) "${fix.minutes} Min." else "${fix.minutes / 60} Std."
+                Toast.makeText(this, "Kein neuer Standort. Zeige den letzten bekannten von vor $ago", Toast.LENGTH_LONG).show()
+                fix.location
+            }
             Fix.Off -> {
                 Toast.makeText(this, "Standort ist in den Einstellungen des Handys ausgeschaltet.", Toast.LENGTH_LONG).show()
                 return
             }
-            Fix.NoSignal -> {
-                Toast.makeText(this, "Kein Standort empfangen. Am Fenster oder draußen klappt es meist.", Toast.LENGTH_LONG).show()
+            is Fix.NoSignal -> {
+                Toast.makeText(this, "Kein Standort empfangen (45 s).\n${fix.info}", Toast.LENGTH_LONG).show()
                 return
             }
         }

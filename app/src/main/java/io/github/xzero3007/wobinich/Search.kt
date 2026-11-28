@@ -141,10 +141,17 @@ object Search {
         if (words.isEmpty() || words.joinToString("").length < 2) return emptyList()
         val hasNumber = words.any { it.first().isDigit() }
         val k = cos(lat * PI / 180)
-        val order = (if (hasNumber) "" else "(p.kind = 'address'), ") +
+        // A house number ("5", "13a") is looked for in the house number only:
+        // "5*" alone also matched every postcode starting with 5.
+        val houseNumber = Regex("\\d{1,4}[a-z]?")
+        val numbers = words.filter { houseNumber.matches(it) }
+        // The exact number first (the words are letters and digits only, safe to inline).
+        val exactFirst = if (numbers.isEmpty()) "" else
+            "(lower(replace(coalesce(p.housenumber, ''), ' ', '')) NOT IN (${numbers.joinToString(",") { "'$it'" }})), "
+        val order = exactFirst + (if (hasNumber) "" else "(p.kind = 'address'), ") +
             "((p.lat - $lat) * (p.lat - $lat) + (p.lon - $lon) * (p.lon - $lon) * ${k * k})"
-        val match = words.joinToString(" ") { "$it*" }
-        return try {
+        val match = words.joinToString(" ") { if (houseNumber.matches(it)) "housenumber:$it*" else "$it*" }
+        val found = try {
             db.rawQuery(
                 "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
                     "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? ORDER BY $order LIMIT $limit",
@@ -160,6 +167,12 @@ object Search {
                 like.flatMap { listOf(it, it, it, it) }.toTypedArray(),
             ).use { read(it, lat, lon) }
         }
+        // "Akazienweg 5" means number 5, not 5a, 55 and 57 as well.
+        if (numbers.isNotEmpty()) {
+            val exact = found.filter { p -> p.housenumber?.lowercase()?.replace(" ", "") in numbers }
+            if (exact.isNotEmpty()) return exact
+        }
+        return found
     }
 
     /** Places of these categories within about [radius] metres, nearest first. */
