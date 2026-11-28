@@ -151,20 +151,25 @@ object Search {
         val order = exactFirst + (if (hasNumber) "" else "(p.kind = 'address'), ") +
             "((p.lat - $lat) * (p.lat - $lat) + (p.lon - $lon) * (p.lon - $lon) * ${k * k})"
         val match = words.joinToString(" ") { if (houseNumber.matches(it)) "housenumber:$it*" else "$it*" }
+        // Typed text finds streets, places and addresses. Shops and the like only
+        // when their own name fits, not when they stand in a matching street.
+        val poiName = words.joinToString(" AND ") { "lower(p.name) LIKE ?" }
         val found = try {
             db.rawQuery(
                 "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
-                    "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? ORDER BY $order LIMIT $limit",
-                arrayOf(match),
+                    "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? " +
+                    "AND (p.kind <> 'poi' OR ($poiName)) ORDER BY $order LIMIT $limit",
+                (listOf(match) + words.map { "%$it%" }).toTypedArray(),
             ).use { read(it, lat, lon) }
         } catch (e: Exception) {
             // Should FTS fail on this phone, search plainly (slower).
             val like = words.map { "%$it%" }
-            val where = like.joinToString(" AND ") { "(lower(p.name) LIKE ? OR lower(p.street) LIKE ? OR p.housenumber LIKE ? OR p.postcode LIKE ?)" }
+            val where = like.joinToString(" AND ") { "(lower(p.name) LIKE ? OR lower(p.street) LIKE ? OR p.housenumber LIKE ? OR p.postcode LIKE ?)" } +
+                " AND (p.kind <> 'poi' OR ($poiName))"
             db.rawQuery(
                 "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
                     "FROM place p WHERE $where ORDER BY $order LIMIT $limit",
-                like.flatMap { listOf(it, it, it, it) }.toTypedArray(),
+                (like.flatMap { listOf(it, it, it, it) } + words.map { "%$it%" }).toTypedArray(),
             ).use { read(it, lat, lon) }
         }
         // A street is stored once per grid cell: list each street once, unless
