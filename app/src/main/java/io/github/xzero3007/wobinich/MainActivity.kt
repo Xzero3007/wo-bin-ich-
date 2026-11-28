@@ -67,7 +67,9 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -187,7 +189,8 @@ class MainActivity : ComponentActivity() {
     private fun showPlaces(list: List<Place>, sel: Place?, move: Boolean = true, fit: Boolean = false) {
         places = list
         picked = sel
-        val shown = if (sel != null && list.none { it.id == sel.id }) list + sel else list
+        // With one picked, only that one shows: a street's many numbers hid it.
+        val shown = if (sel != null) listOf(sel) else list
         val features = shown.map { p ->
             Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
                 addBooleanProperty("sel", p.id == sel?.id)
@@ -215,12 +218,20 @@ class MainActivity : ComponentActivity() {
     private fun showLocation(fix: Fix) {
         val location = when (fix) {
             is Fix.Found -> fix.location
+            is Fix.Old -> {
+                val ago = if (fix.minutes < 60) "${fix.minutes} Min." else "${fix.minutes / 60} Std."
+                Toast.makeText(this, "Kein neuer Standort. Zeige den letzten bekannten von vor $ago", Toast.LENGTH_LONG).show()
+                fix.location
+            }
             Fix.Off -> {
-                Toast.makeText(this, "Standort ist in den Einstellungen des Handys ausgeschaltet.", Toast.LENGTH_LONG).show()
+                // Android needs its own location switch on; no app may turn it on itself.
+                // Open its settings page so it is one tap away.
+                Toast.makeText(this, "Standort ist am Handy aus. Schalte ihn ein und tippe dann nochmal auf Orten.", Toast.LENGTH_LONG).show()
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
                 return
             }
-            Fix.NoSignal -> {
-                Toast.makeText(this, "Kein Standort empfangen. Am Fenster oder draußen klappt es meist.", Toast.LENGTH_LONG).show()
+            is Fix.NoSignal -> {
+                Toast.makeText(this, "Kein Standort empfangen (45 s).\n${fix.info}", Toast.LENGTH_LONG).show()
                 return
             }
         }
@@ -275,7 +286,9 @@ private fun App(
     val state by Packages.state.collectAsState()
     var locating by remember { mutableStateOf(false) }
 
-    var query by remember { mutableStateOf("") }
+    // TextFieldValue, so a picked street can put the cursor after its name.
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    val query = field.text
     var category by remember { mutableStateOf<Category?>(null) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
@@ -306,7 +319,7 @@ private fun App(
     }
 
     fun clearSearch() {
-        query = ""; category = null; selected = null; results = emptyList(); searched = false
+        field = TextFieldValue(""); category = null; selected = null; results = emptyList(); searched = false
         onPlaces(emptyList(), null, false)
         focus.clearFocus()
     }
@@ -342,8 +355,8 @@ private fun App(
         ) {
             Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                 TextField(
-                    value = query,
-                    onValueChange = { query = it; category = null },
+                    value = field,
+                    onValueChange = { field = it; category = null },
                     placeholder = { Text("Adresse, Straße oder Ort suchen") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
@@ -371,7 +384,7 @@ private fun App(
                             selected = category == c,
                             onClick = {
                                 focus.clearFocus()
-                                if (category == c) { category = null } else { query = ""; category = c }
+                                if (category == c) { category = null } else { field = TextFieldValue(""); category = c }
                             },
                             label = { Text(c.label) },
                             colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -402,11 +415,20 @@ private fun App(
                                 }
                             }
                             items(results, key = { it.id }) { p ->
-                                PlaceRow(p) {
+                                fun show() {
                                     focus.clearFocus()
                                     selected = p
                                     onPlaces(results, p, false)
                                 }
+                                // A street completes the field and keyboard stays, for a house number;
+                                // its pin shows the street on the map.
+                                val complete: (() -> Unit)? = if (p.kind == "street" && category == null) {
+                                    {
+                                        val text = p.title + " "
+                                        field = TextFieldValue(text, TextRange(text.length))
+                                    }
+                                } else null
+                                PlaceRow(p, onClick = ::show, onComplete = complete)
                             }
                         }
                     }
@@ -488,9 +510,10 @@ private fun App(
 }
 
 @Composable
-private fun PlaceRow(p: Place, onClick: () -> Unit) {
+private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onComplete ?: onClick)
+            .padding(start = 16.dp, end = if (onComplete != null) 4.dp else 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -507,6 +530,9 @@ private fun PlaceRow(p: Place, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Text(Search.distanceText(p.distance), style = MaterialTheme.typography.labelMedium)
+        if (onComplete != null) {
+            IconButton(onClick = onClick) { Icon(Icons.Filled.LocationOn, contentDescription = "Auf der Karte zeigen") }
+        }
     }
 }
 
