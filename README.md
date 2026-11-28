@@ -4,7 +4,20 @@ An open-source map app for Android: offline map, address search, nearby
 places and routing on the phone; public transport (connections,
 departures, real-time delays) asked online only when you need it.
 
-Status: planning. Nothing to install yet.
+Status: 0.1 in progress: offline map from the home server's packages,
+one-shot location. Search, routing and public transport come next.
+
+## Install (test builds)
+
+Every change on `main` builds an APK on GitHub: open
+[Releases](https://github.com/Xzero3007/wo-bin-ich-/releases), download the
+newest `wo-bin-ich-….apk` on the phone and install it. In the app, open
+**Pakete**, enter the home server's address (for example
+`http://192.168.1.10:8088`) and load a region over Wi-Fi.
+
+The test builds are signed with a key kept in this repo
+(`app/test.keystore`), so each build installs over the last one. Before the
+app is shared beyond testing it gets a private key.
 
 ## Goals
 
