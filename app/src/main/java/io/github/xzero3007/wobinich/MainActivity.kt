@@ -582,6 +582,15 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                             val mark = if (f.name in region.upToDate) "✓ aktuell" else "neu"
                             Text("${Packages.label(f.name)}: ${Packages.mb(f.size)} · $mark", style = MaterialTheme.typography.bodySmall)
                         }
+                        for (src in region.sources) {
+                            Text(
+                                "${src.name}${if (src.by.isNotBlank()) " · ${src.by}" else ""} · ${src.licence}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (region.attribution.isNotBlank()) {
+                            Text(region.attribution, style = MaterialTheme.typography.bodySmall)
+                        }
                         Spacer(Modifier.height(4.dp))
                         val active = Prefs.region(context) == region.id
                         if (region.complete) {

@@ -20,6 +20,9 @@ import java.security.MessageDigest
 /** One file of a region as the home server's manifest describes it. */
 data class RemoteFile(val name: String, val size: Long, val sha256: String)
 
+/** A data source the packages are built from: its name and licence, as the manifest gives them. */
+data class Source(val name: String, val by: String, val licence: String, val url: String)
+
 /** One region on the home server, and how far this phone has it. */
 data class Region(
     val id: String,
@@ -28,6 +31,10 @@ data class Region(
     val files: List<RemoteFile>,
     /** Files whose local copy matches the server's. */
     val upToDate: Set<String>,
+    /** The sources and their licences, for the credits. Empty for older servers. */
+    val sources: List<Source> = emptyList(),
+    /** The credit line the server writes for the region. */
+    val attribution: String = "",
 ) {
     val totalBytes get() = files.sumOf { it.size }
     val complete get() = files.isNotEmpty() && files.all { it.name in upToDate }
@@ -166,7 +173,14 @@ object Packages {
             val upToDate = list.filter { f ->
                 File(dir(context, id), f.name).isFile && Prefs.hash(context, id, f.name) == f.sha256
             }.map { it.name }.toSet()
-            Region(id, r.optString("name", id), r.optString("built"), list, upToDate)
+            val sources = r.optJSONArray("sources")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { o ->
+                        Source(o.optString("name"), o.optString("by"), o.optString("licence"), o.optString("url"))
+                    }
+                }
+            } ?: emptyList()
+            Region(id, r.optString("name", id), r.optString("built"), list, upToDate, sources, r.optString("attribution"))
         }.sortedBy { it.name }.toList()
     }
 
