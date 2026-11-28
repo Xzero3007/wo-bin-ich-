@@ -167,12 +167,19 @@ object Search {
                 like.flatMap { listOf(it, it, it, it) }.toTypedArray(),
             ).use { read(it, lat, lon) }
         }
+        // A street is stored once per grid cell: list each street once, unless
+        // the same name lies more than 2 km away (another town's Hauptstraße).
+        val kept = ArrayList<Place>()
+        for (p in found) {
+            if (p.kind == "street" && kept.any { it.kind == "street" && it.name == p.name && metres(it.lat, it.lon, p.lat, p.lon) < 2000 }) continue
+            kept += p
+        }
         // "Akazienweg 5" means number 5, not 5a, 55 and 57 as well.
         if (numbers.isNotEmpty()) {
-            val exact = found.filter { p -> p.housenumber?.lowercase()?.replace(" ", "") in numbers }
+            val exact = kept.filter { p -> p.housenumber?.lowercase()?.replace(" ", "") in numbers }
             if (exact.isNotEmpty()) return exact
         }
-        return found
+        return kept
     }
 
     /** Places of these categories within about [radius] metres, nearest first. */
