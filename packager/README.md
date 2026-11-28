@@ -9,11 +9,14 @@ them over home Wi-Fi; nothing is hosted on the internet.
 | `map.pmtiles` | vector map (OpenMapTiles schema) | [Planetiler](https://github.com/onthegomap/planetiler) |
 | `routing.tar` | walking, bike and car routing tiles | [Valhalla](https://github.com/valhalla/valhalla) (`valhalla_build_tiles`, `valhalla_build_extract`) |
 | `search.sqlite` | addresses, streets, localities, nearby places | `index/build_index.py` (pyosmium, SQLite FTS4) |
-| `manifest.json` | per region: build time, each file's size and SHA-256 | `scripts/manifest.py` |
+| `addresses.json` | report: which addresses OpenStreetMap lacked, per town and street | `index/official.py` |
+| `manifest.json` | per region: build time, each file's size and SHA-256, the sources and their licences | `scripts/manifest.py` |
 
-Source: the region's OpenStreetMap extract from
-[Geofabrik](https://download.geofabrik.de/), downloaded again only when it
-changed. Regions are listed in `regions.json` (Köln, Berlin).
+Sources: the region's OpenStreetMap extract from
+[Geofabrik](https://download.geofabrik.de/) and, where a state or city
+publishes them openly, its official address lists (`sources.json`); each is
+downloaded again only when it changed. Regions are listed in
+`regions.json` (Köln, Berlin), with the address lists that cover them.
 
 ## Use
 
@@ -45,6 +48,70 @@ lat, lon, `cell`) and an FTS4 table `place_search` over its text
 `floor(lat*100)*100000 + floor(lon*100)`, so the app asks the cells around a
 point, then sorts by real distance. Categories (bar, gym, supermarket, …):
 `index/categories.json`. Only what Android's own SQLite has is used.
+
+## Complete addresses
+
+OpenStreetMap lacks house numbers in places. The surveying offices publish
+every address with a coordinate, so the index merges them in
+(`index/official.py`):
+
+- an address both have is kept once, OpenStreetMap's (it fits the map); a
+  missing postcode or town is filled in from the official list;
+- an address only the official list has is added, with its own street,
+  number, town and coordinate; the street is written as OpenStreetMap
+  writes it nearby ("Venloer Str." becomes "Venloer Straße");
+- an address only OpenStreetMap has stays (new buildings).
+
+Postcodes: the states' lists have none. Köln's own list has them; elsewhere
+an added address takes the postcode of OpenStreetMap addresses on the same
+street within 400 m when they agree, else it stays empty. Nothing else is
+inferred.
+
+The report `addresses.json` (also printed at the end of the index step)
+says how many addresses each source had, how many were only in the
+official list (per town, and the streets with the most), how many only in
+OpenStreetMap, and how many had no postcode.
+
+Köln uses Stadt Köln's "Adressen Köln" (with postcodes) and then the
+state's Gebäudereferenzen NRW for the rest of the Regierungsbezirk. A new
+region names its lists in `regions.json`:
+
+```json
+"addresses": [{"source": "nrw-gebref", "regbez": "3"}]
+```
+
+Filters for `nrw-gebref`: `regbez` (1 Düsseldorf, 3 Köln, 5 Münster,
+7 Detmold, 9 Arnsberg), `kreis` (regbez + Kreis, e.g. `315` Köln) or
+`gemeinde` (e.g. `315000`); none means all of NRW.
+
+### Germany: which states publish house coordinates
+
+Since 9 June 2024 the EU's high-value datasets rule (2023/138) asks the
+states to publish addresses openly. As checked in November 2026:
+
+| State | Open house coordinates | In the packager |
+| --- | --- | --- |
+| Nordrhein-Westfalen | yes, Gebäudereferenzen, dl-de/zero-2.0 | yes (`nrw-gebref`) |
+| Köln (city) | yes, Adressen Köln with postcodes, dl-de/zero-2.0 | yes (`koeln-adressen`) |
+| Baden-Württemberg | yes (without the post's data) | next |
+| Berlin | yes (download) | next, for the Berlin region |
+| Brandenburg | yes (download) | next |
+| Hessen | yes, Downloadcenter, ETRS89/UTM32 | next |
+| Rheinland-Pfalz | yes, Geoshop download | next |
+| Sachsen | yes, CSV for the whole state | next |
+| Sachsen-Anhalt | listed as open data, text file | to check |
+| Schleswig-Holstein | yes, OpenGBD (without postcodes) | next |
+| Thüringen | ASCII download listed, licence not stated | to check |
+| Bayern | download free under the fee list, licence to check | to check |
+| Bremen | open data since June 2024 | to check |
+| Hamburg, Mecklenburg-Vorpommern, Saarland | only web services (WFS) found | to check |
+| Niedersachsen | not in its open data yet (only via ZSHH) | to check |
+
+The nationwide set (HK-DE, BKG/ZSHH) is not open. Each further state
+needs its file's host allowed for the build, its format read in
+`index/official.py` and its licence checked; then a region (a city, a
+state or all of Germany) lists it. Until then such a region still gets
+OpenStreetMap's addresses, and the report shows no official count.
 
 ## State
 

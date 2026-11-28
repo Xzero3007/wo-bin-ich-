@@ -53,6 +53,10 @@ See [docs/PLAN.md](docs/PLAN.md) for the phases.
 
 - Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
   contributors, ODbL.
+- Addresses also from the official house coordinates where they are open:
+  Land NRW (Gebäudereferenzen) and Stadt Köln (Adressen Köln), both
+  Datenlizenz Deutschland – Zero – Version 2.0. See
+  [packager/README.md](packager/README.md#complete-addresses).
 - Public transport routing by [Transitous](https://transitous.org/sources/).
 
 ## Licence

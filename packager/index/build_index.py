@@ -9,7 +9,13 @@ a network.
 Only SQLite features that Android's built-in SQLite has are used (FTS4,
 plain indexes), so the app needs no SQLite of its own.
 
+When regions.json lists official address lists for the region, they are
+merged in (index/official.py) and a report of what OpenStreetMap lacked is
+written beside the index as addresses.json.
+
 Usage: build_index.py <input.osm.pbf> <output.sqlite> [region-id]
+Official address files are read from ADDRESS_DIR (default
+/data/work/addresses), as fetch.py stores them.
 """
 
 import json
@@ -20,6 +26,8 @@ import sys
 import time
 
 import osmium
+
+import official
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_VERSION = 1
@@ -111,6 +119,29 @@ CREATE VIRTUAL TABLE place_search USING fts4 (
 """
 
 
+def load_sources():
+    with open(os.path.join(HERE, "..", "sources.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def region_config(region):
+    path = os.path.join(HERE, "..", "regions.json")
+    if not region or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get(region, {})
+
+
+def print_report(r):
+    print(f"  addresses: OpenStreetMap {r['osm_addresses']:,}, official {r['official_addresses']:,}, "
+          f"in both {r['in_both']:,}, added {r['added_from_official']:,}, "
+          f"only in OpenStreetMap {r['only_in_osm']:,}")
+    print(f"  added without postcode: {r['postcode_unknown']:,} "
+          f"(postcode from OpenStreetMap neighbours: {r['postcode_from_osm_neighbours']:,})")
+    for t in r["towns"][:10]:
+        print(f"    {t['town']}: {t['added']:,} of {t['official']:,} addresses were missing")
+
+
 def build(source, target, region):
     with open(os.path.join(HERE, "categories.json"), encoding="utf-8") as f:
         categories = json.load(f)
@@ -140,6 +171,24 @@ def build(source, target, region):
     for (name, _), (postcode, lat, lon) in collector.streets.items():
         rows.append(("street", name, None, name, None, postcode, None, lat, lon))
 
+    sources = load_sources()
+    used = [sources["osm"]]
+    entries = region_config(region).get("addresses", [])
+    if entries:
+        merge = official.Merge(rows)
+        for entry in entries:
+            source = sources[entry["source"]]
+            path = os.path.join(os.environ.get("ADDRESS_DIR", "/data/work/addresses"), source["file"])
+            print(f"  merging {source['name']}", flush=True)
+            for address in official.read_source(source, path, entry):
+                merge.add(address)
+            used.append(source)
+        report = merge.report([s["name"] for s in used])
+        with open(os.path.join(os.path.dirname(os.path.abspath(target)), "addresses.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=1)
+        print_report(report)
+
     tmp = target + ".part"
     if os.path.exists(tmp):
         os.remove(tmp)
@@ -159,7 +208,9 @@ def build(source, target, region):
             ("region", region),
             ("built", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
             ("cell", str(CELL)),
-            ("attribution", "© OpenStreetMap contributors, ODbL"),
+            ("attribution", "; ".join(s["attribution"] for s in used)),
+            ("sources", json.dumps([{k: s[k] for k in ("name", "by", "licence", "licence_url", "url")}
+                                    for s in used], ensure_ascii=False)),
         ],
     )
     db.commit()

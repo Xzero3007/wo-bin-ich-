@@ -4,5 +4,5 @@ RUN pip install --no-cache-dir osmium==4.3.2
 WORKDIR /app
 COPY index/ /app/index/
 COPY scripts/fetch.py scripts/manifest.py /app/
-COPY regions.json /app/regions.json
+COPY regions.json sources.json /app/
 ENTRYPOINT ["python3"]

@@ -1,7 +1,16 @@
 {
   "koeln": {
     "name": "Köln (Regierungsbezirk)",
-    "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/koeln-regbez-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/koeln-regbez-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "koeln-adressen"
+      },
+      {
+        "source": "nrw-gebref",
+        "regbez": "3"
+      }
+    ]
   },
   "berlin": {
     "name": "Berlin",
