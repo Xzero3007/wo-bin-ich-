@@ -13,29 +13,37 @@ VALHALLA_IMAGE="${VALHALLA_IMAGE:-ghcr.io/valhalla/valhalla:latest}"
 PLANETILER_IMAGE="${PLANETILER_IMAGE:-ghcr.io/onthegomap/planetiler:latest}"
 mkdir -p "$DATA_DIR/out/$REGION" "$DATA_DIR/public"
 
-step() { echo "== $REGION: $1"; }
+START=$(date +%s)
+LAST=$START
+# Prints how long the previous step took, then names the next one.
+step() {
+  now=$(date +%s)
+  [ "$now" -gt "$START" ] && echo "   (took $(( (now - LAST) / 60 )) min $(( (now - LAST) % 60 )) s)"
+  LAST=$now
+  echo "== $REGION: $1"
+}
 run() { docker run --rm -v "$DATA_DIR:/data" -e "REGION=$REGION" "$@"; }
 
 step "build helper image"
 docker build -q -f index/Dockerfile -t wo-bin-ich-packager .
 
-step fetch
+step "fetch: download the OpenStreetMap extract (only if newer)"
 run wo-bin-ich-packager /app/fetch.py
 
-step map
+step "map: build the map (several minutes; long lines of progress)"
 run "$PLANETILER_IMAGE" \
   "--osm-path=/data/work/$REGION.osm.pbf" \
   "--output=/data/out/$REGION/map.pmtiles" \
   --download --download-dir=/data/sources --tmpdir=/data/tmp --force
 
-step routing
+step "routing: build walking, bike and car routing (several minutes)"
 run -v "$PWD/scripts:/scripts:ro" --entrypoint /bin/sh "$VALHALLA_IMAGE" /scripts/routing.sh
 
-step index
+step "index: addresses and places for search (shows objects read)"
 run wo-bin-ich-packager /app/index/build_index.py \
   "/data/work/$REGION.osm.pbf" "/data/out/$REGION/search.sqlite" "$REGION"
 
-step publish
+step "publish: hand the files to the file server"
 run wo-bin-ich-packager /app/manifest.py
 
 if ! docker ps --format '{{.Names}}' | grep -qx wo-bin-ich-serve; then
@@ -44,4 +52,5 @@ if ! docker ps --format '{{.Names}}' | grep -qx wo-bin-ich-serve; then
   docker run -d --name wo-bin-ich-serve --restart unless-stopped \
     -p "$PORT:80" -v "$DATA_DIR/public:/usr/share/nginx/html:ro" nginx:1.27-alpine >/dev/null
 fi
-echo "== $REGION: done, see http://<this-server>:$PORT/manifest.json"
+step done
+echo "   all in $(( ($(date +%s) - START) / 60 )) min; files: http://<this-server>:$PORT/manifest.json"

@@ -35,9 +35,8 @@ def cell_of(lat, lon):
 LOCALITY = {"city", "town", "village", "suburb", "quarter", "neighbourhood", "hamlet"}
 
 
-class Collector(osmium.SimpleHandler):
+class Collector:
     def __init__(self, categories):
-        super().__init__()
         self.categories = categories
         self.rows = []
         self.streets = {}
@@ -116,7 +115,26 @@ def build(source, target, region):
     with open(os.path.join(HERE, "categories.json"), encoding="utf-8") as f:
         categories = json.load(f)
     collector = Collector(categories)
-    collector.apply_file(source, locations=True)
+    started = time.monotonic()
+    # Locations are kept for every node (ways need them), but only objects
+    # with one of these keys reach Python: that skips millions of bare nodes.
+    keys = ("addr:housenumber", "highway", "place", "amenity", "shop", "leisure",
+            "tourism", "railway", "public_transport")
+    processor = (
+        osmium.FileProcessor(source, osmium.osm.NODE | osmium.osm.WAY)
+        .with_locations()
+        .with_filter(osmium.filter.KeyFilter(*keys))
+    )
+    seen = 0
+    for obj in processor:
+        if obj.is_node():
+            collector.node(obj)
+        else:
+            collector.way(obj)
+        seen += 1
+        if seen % 200000 == 0:
+            print(f"  {seen:,} objects read, {int(time.monotonic() - started)} s", flush=True)
+    print(f"  {seen:,} objects read in {int(time.monotonic() - started)} s, writing index", flush=True)
 
     rows = collector.rows
     for (name, _), (postcode, lat, lon) in collector.streets.items():
