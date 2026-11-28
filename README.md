@@ -5,7 +5,9 @@ places and routing on the phone; public transport (connections,
 departures, real-time delays) asked online only when you need it.
 
 Status: 0.1 in progress: offline map from the home server's packages,
-one-shot location. Search, routing and public transport come next.
+one-shot location, offline search (addresses, streets, places) and nearby
+places by category around the map's centre. Routing and public transport
+come next.
 
 ## Install (test builds)
 

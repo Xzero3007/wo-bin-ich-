@@ -51,6 +51,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -59,6 +80,14 @@ import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Point
 
 class MainActivity : ComponentActivity() {
     private lateinit var mapView: MapView
@@ -66,6 +95,9 @@ class MainActivity : ComponentActivity() {
     private var style: Style? = null
     /** The map file the shown style uses, to reload only when it changed. */
     private var shownMap: String? = null
+    /** Search results on the map, kept so a reloaded style shows them again. */
+    private var places: List<Place> = emptyList()
+    private var picked: Place? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +120,8 @@ class MainActivity : ComponentActivity() {
                     hasMap = { Packages.mapFile(this, Prefs.region(this)) != null },
                     onPackagesChanged = { loadStyle(force = false) },
                     onLocation = { showLocation(it) },
+                    center = { center() },
+                    onPlaces = { list, sel, fit -> showPlaces(list, sel, fit = fit) },
                 )
             }
         }
@@ -107,7 +141,74 @@ class MainActivity : ComponentActivity() {
             // No package yet: an empty map with the background colour only.
             template.replace(Regex("\"sources\"[\\s\\S]*"), "\"sources\": {}, \"layers\": [{\"id\": \"background\", \"type\": \"background\", \"paint\": {\"background-color\": \"#f3f1ec\"}}]}")
         }
-        m.setStyle(Style.Builder().fromJson(json)) { style = it }
+        m.setStyle(Style.Builder().fromJson(json)) {
+            style = it
+            addPlaceLayers(it)
+            showPlaces(places, picked, move = false)
+        }
+    }
+
+    /** The middle of the map: nearby searches look around it. */
+    private fun center(): Pair<Double, Double> {
+        val t = map?.cameraPosition?.target
+        if (t != null) return t.latitude to t.longitude
+        val (lat, lon, _) = Prefs.camera(this)
+        return lat to lon
+    }
+
+    private fun addPlaceLayers(s: Style) {
+        s.addSource(GeoJsonSource(PLACES))
+        s.addLayer(
+            CircleLayer("$PLACES-dot", PLACES).withProperties(
+                PropertyFactory.circleColor(
+                    Expression.switchCase(Expression.get("sel"), Expression.color(0xFFD32F2F.toInt()), Expression.color(0xFF1565C0.toInt()))
+                ),
+                PropertyFactory.circleRadius(Expression.switchCase(Expression.get("sel"), Expression.literal(9f), Expression.literal(6f))),
+                PropertyFactory.circleStrokeColor(Expression.color(0xFFFFFFFF.toInt())),
+                PropertyFactory.circleStrokeWidth(2f),
+            )
+        )
+        s.addLayer(
+            SymbolLayer("$PLACES-name", PLACES).withProperties(
+                PropertyFactory.textField(Expression.get("title")),
+                PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                PropertyFactory.textSize(13f),
+                PropertyFactory.textAnchor("top"),
+                PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
+                PropertyFactory.textOptional(true),
+                PropertyFactory.textColor(Expression.color(0xFF202020.toInt())),
+                PropertyFactory.textHaloColor(Expression.color(0xFFFFFFFF.toInt())),
+                PropertyFactory.textHaloWidth(1.5f),
+            )
+        )
+    }
+
+    /** Shows the results as dots; the picked one is red and the map moves to it. [fit] shows all (nearby lists). */
+    private fun showPlaces(list: List<Place>, sel: Place?, move: Boolean = true, fit: Boolean = false) {
+        places = list
+        picked = sel
+        val shown = if (sel != null && list.none { it.id == sel.id }) list + sel else list
+        val features = shown.map { p ->
+            Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
+                addBooleanProperty("sel", p.id == sel?.id)
+                addStringProperty("title", p.title)
+            }
+        }
+        style?.getSourceAs<GeoJsonSource>(PLACES)?.setGeoJson(FeatureCollection.fromFeatures(features))
+        val m = map ?: return
+        if (!move) return
+        if (sel != null) {
+            val zoom = maxOf(m.cameraPosition.zoom, if (sel.kind == "locality") 14.0 else 16.5)
+            m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(sel.lat, sel.lon), zoom))
+        } else if (fit && list.size > 1) {
+            val bounds = org.maplibre.android.geometry.LatLngBounds.Builder()
+                .includes(list.take(20).map { LatLng(it.lat, it.lon) }).build()
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 160))
+        }
+    }
+
+    companion object {
+        private const val PLACES = "places"
     }
 
     @SuppressLint("MissingPermission") // asked for before Locate.once
@@ -166,13 +267,49 @@ private fun App(
     hasMap: () -> Boolean,
     onPackagesChanged: () -> Unit,
     onLocation: (Fix) -> Unit,
+    center: () -> Pair<Double, Double>,
+    onPlaces: (List<Place>, Place?, Boolean) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
     val state by Packages.state.collectAsState()
     var locating by remember { mutableStateOf(false) }
 
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf<Category?>(null) }
+    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var selected by remember { mutableStateOf<Place?>(null) }
+    var searched by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
+
+    // Searches run on the phone's search package, a moment after typing stops.
+    LaunchedEffect(query, category, state.revision) {
+        val cat = category
+        if (query.isBlank() && cat == null) {
+            results = emptyList(); searched = false
+            if (selected == null) onPlaces(emptyList(), null, false)
+            return@LaunchedEffect
+        }
+        if (cat == null) delay(250)
+        val (lat, lon) = center()
+        val found = withContext(Dispatchers.IO) {
+            runCatching {
+                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, lat, lon)
+            }.getOrDefault(emptyList())
+        }
+        results = found
+        searched = true
+        selected = null
+        onPlaces(found, null, cat != null)
+    }
+
+    fun clearSearch() {
+        query = ""; category = null; selected = null; results = emptyList(); searched = false
+        onPlaces(emptyList(), null, false)
+        focus.clearFocus()
+    }
 
     fun locate() {
         locating = true
@@ -198,42 +335,178 @@ private fun App(
             }
         }
 
+        // Top: search field, category chips, results.
         Column(
-            Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FloatingActionButton(onClick = { showPackages = true }) {
-                Icon(Icons.Filled.Settings, contentDescription = "Pakete")
+            Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                TextField(
+                    value = query,
+                    onValueChange = { query = it; category = null },
+                    placeholder = { Text("Adresse, Straße oder Ort suchen") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty() || category != null || selected != null) {
+                            IconButton(onClick = { clearSearch() }) { Icon(Icons.Filled.Close, contentDescription = "Suche leeren") }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            FloatingActionButton(onClick = {
-                if (locating) return@FloatingActionButton
-                val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-                val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-                if (fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED) {
-                    locate()
-                } else {
-                    permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
+            if (selected == null) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(Search.CATEGORIES) { c ->
+                        FilterChip(
+                            selected = category == c,
+                            onClick = {
+                                focus.clearFocus()
+                                if (category == c) { category = null } else { query = ""; category = c }
+                            },
+                            label = { Text(c.label) },
+                            colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
                 }
-            }) {
-                Icon(Icons.Filled.LocationOn, contentDescription = "Einmal orten")
+            }
+
+            if (selected == null && (query.isNotBlank() || category != null)) {
+                Card(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    when {
+                        !Search.available(context) -> Text(
+                            "Das Suchpaket fehlt auf dem Handy. Lade es unter Pakete.",
+                            modifier = Modifier.padding(16.dp),
+                        )
+                        searched && results.isEmpty() -> Text(
+                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts gefunden.",
+                            modifier = Modifier.padding(16.dp),
+                        )
+                        else -> LazyColumn {
+                            if (category != null) {
+                                item {
+                                    Text(
+                                        "${results.size} in der Nähe der Kartenmitte",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp),
+                                    )
+                                }
+                            }
+                            items(results, key = { it.id }) { p ->
+                                PlaceRow(p) {
+                                    focus.clearFocus()
+                                    selected = p
+                                    onPlaces(results, p, false)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        Text(
-            "© OpenStreetMap",
-            modifier = Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(8.dp)
-                .background(Color(0xAAFFFFFF)).padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
-        )
+        // Bottom: attribution, buttons, the picked place.
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    "© OpenStreetMap",
+                    modifier = Modifier.background(Color(0xAAFFFFFF)).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FloatingActionButton(onClick = { showPackages = true }) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Pakete")
+                    }
+                    FloatingActionButton(onClick = {
+                        if (locating) return@FloatingActionButton
+                        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+                        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+                        if (fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED) {
+                            locate()
+                        } else {
+                            permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }
+                    }) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = "Einmal orten")
+                    }
+                }
+            }
+            selected?.let { p ->
+                Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(p.title, style = MaterialTheme.typography.titleMedium)
+                        if (p.subtitle.isNotBlank()) Text(p.subtitle, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${Search.distanceText(p.distance)} von der Kartenmitte bei der Suche",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (results.size > 1) {
+                                OutlinedButton(onClick = {
+                                    selected = null
+                                    onPlaces(results, null, false)
+                                }) { Text("Zur Liste") }
+                            }
+                            OutlinedButton(onClick = { clearSearch() }) { Text("Schließen") }
+                        }
+                    }
+                }
+            }
+        }
 
         if (locating) {
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).safeDrawingPadding())
+        }
+
+        if (selected != null && !showPackages) {
+            BackHandler { selected = null; onPlaces(results, null, false) }
+        } else if ((query.isNotEmpty() || category != null) && !showPackages) {
+            BackHandler { clearSearch() }
         }
 
         if (showPackages) {
             BackHandler { showPackages = false }
             PackagesScreen(state = state, onClose = { showPackages = false })
         }
+    }
+}
+
+@Composable
+private fun PlaceRow(p: Place, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(p.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (p.subtitle.isNotBlank()) {
+                Text(
+                    p.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(Search.distanceText(p.distance), style = MaterialTheme.typography.labelMedium)
     }
 }
 
