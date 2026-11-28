@@ -222,7 +222,10 @@ class MainActivity : ComponentActivity() {
                 fix.location
             }
             Fix.Off -> {
-                Toast.makeText(this, "Standort ist in den Einstellungen des Handys ausgeschaltet.", Toast.LENGTH_LONG).show()
+                // Android needs its own location switch on; no app may turn it on itself.
+                // Open its settings page so it is one tap away.
+                Toast.makeText(this, "Standort ist am Handy aus. Schalte ihn ein und tippe dann nochmal auf Orten.", Toast.LENGTH_LONG).show()
+                runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
                 return
             }
             is Fix.NoSignal -> {
