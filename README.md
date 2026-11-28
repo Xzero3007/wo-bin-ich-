@@ -27,9 +27,10 @@ Target: Android 17.
 | --- | --- | --- |
 | Map | phone, offline | MapLibre Native + PMTiles (Protomaps, OpenStreetMap) |
 | Address and place search | phone, offline | SQLite index built from OpenStreetMap |
-| Walking, bike, car routing | phone, offline | GraphHopper |
+| Walking, bike, car routing | phone, offline | Valhalla ([valhalla-mobile](https://github.com/Rallista/valhalla-mobile)) |
+| Turn-by-turn and voice | phone | [Ferrostar](https://github.com/stadiamaps/ferrostar) (Android text-to-speech) |
 | Public transport | online | Transitous API (MOTIS) |
-| Offline packages | built monthly on a home server, fetched over home Wi-Fi | packager in this repo (planned) |
+| Offline packages | built monthly on a home server, fetched over home Wi-Fi | [packager](packager/) |
 
 See [docs/PLAN.md](docs/PLAN.md) for the phases.
 
