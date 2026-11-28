@@ -1,0 +1,55 @@
+# Wo bin ich? packager: builds a region's offline files and serves them on
+# the home network. `docker compose up -d` starts only the file server;
+# ./update.sh <region> builds a region (see README.md).
+name: wo-bin-ich
+
+x-build: &build
+  profiles: ["build"]
+  volumes:
+    - ${DATA_DIR:-./data}:/data
+  environment:
+    REGION: ${REGION:-koeln}
+
+services:
+  fetch:
+    <<: *build
+    build: { context: ., dockerfile: index/Dockerfile }
+    image: wo-bin-ich-packager
+    command: ["/app/fetch.py"]
+
+  map:
+    <<: *build
+    image: ${PLANETILER_IMAGE:-ghcr.io/onthegomap/planetiler:latest}
+    command:
+      - --osm-path=/data/work/${REGION:-koeln}.osm.pbf
+      - --output=/data/out/${REGION:-koeln}/map.pmtiles
+      - --download
+      - --download-dir=/data/sources
+      - --tmpdir=/data/tmp
+      - --force
+
+  routing:
+    <<: *build
+    image: ${VALHALLA_IMAGE:-ghcr.io/valhalla/valhalla:latest}
+    entrypoint: ["/bin/sh", "/scripts/routing.sh"]
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+      - ./scripts:/scripts:ro
+
+  index:
+    <<: *build
+    image: wo-bin-ich-packager
+    command: ["/app/index/build_index.py", "/data/work/${REGION:-koeln}.osm.pbf", "/data/out/${REGION:-koeln}/search.sqlite", "${REGION:-koeln}"]
+
+  publish:
+    <<: *build
+    image: wo-bin-ich-packager
+    command: ["/app/manifest.py"]
+
+  serve:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8088}:80"
+    volumes:
+      - ${DATA_DIR:-./data}/public:/usr/share/nginx/html:ro
