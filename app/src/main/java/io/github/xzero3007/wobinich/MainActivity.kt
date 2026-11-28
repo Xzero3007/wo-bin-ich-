@@ -602,6 +602,14 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                 "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            // Version and the credits the data needs; not on the map itself.
+            val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
+            Spacer(Modifier.height(8.dp))
+            Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
