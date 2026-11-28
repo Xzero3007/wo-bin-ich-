@@ -3,7 +3,6 @@ package io.github.xzero3007.wobinich
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
-import android.location.Location
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -112,11 +111,22 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("MissingPermission") // asked for before Locate.once
-    private fun showLocation(location: Location?) {
+    private fun showLocation(fix: Fix) {
+        val location = when (fix) {
+            is Fix.Found -> fix.location
+            Fix.Off -> {
+                Toast.makeText(this, "Standort ist in den Einstellungen des Handys ausgeschaltet.", Toast.LENGTH_LONG).show()
+                return
+            }
+            Fix.NoSignal -> {
+                Toast.makeText(this, "Kein Standort empfangen. Am Fenster oder draußen klappt es meist.", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
         val m = map
         val s = style
-        if (location == null || m == null || s == null) {
-            Toast.makeText(this, "Standort nicht gefunden", Toast.LENGTH_SHORT).show()
+        if (m == null || s == null) {
+            Toast.makeText(this, "Karte noch nicht bereit.", Toast.LENGTH_SHORT).show()
             return
         }
         val lc = m.locationComponent
@@ -155,7 +165,7 @@ private fun App(
     mapView: MapView,
     hasMap: () -> Boolean,
     onPackagesChanged: () -> Unit,
-    onLocation: (Location?) -> Unit,
+    onLocation: (Fix) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
