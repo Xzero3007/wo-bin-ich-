@@ -1,0 +1,226 @@
+package io.github.xzero3007.wobinich
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** One entry of the offline search index (see packager/index/build_index.py). */
+data class Place(
+    val id: Long,
+    val kind: String,
+    val name: String?,
+    val category: String?,
+    val street: String?,
+    val housenumber: String?,
+    val postcode: String?,
+    val city: String?,
+    val lat: Double,
+    val lon: Double,
+    /** Metres from the point the search was made around. */
+    val distance: Double,
+) {
+    val title: String
+        get() = when (kind) {
+            "address" -> listOfNotNull(street, housenumber).joinToString(" ")
+            else -> name ?: street ?: "?"
+        }
+
+    val subtitle: String
+        get() {
+            val address = listOfNotNull(
+                listOfNotNull(street, housenumber).joinToString(" ").ifBlank { null }.takeIf { kind == "poi" },
+                listOfNotNull(postcode, city).joinToString(" ").ifBlank { null },
+            ).joinToString(", ")
+            val what = when (kind) {
+                "poi" -> Search.label(category)
+                "street" -> "Straße"
+                "locality" -> Search.localityLabel(category)
+                else -> null
+            }
+            return listOfNotNull(what, address.ifBlank { null }).joinToString(" · ")
+        }
+}
+
+/** A category button: what it is called and which index categories it covers. */
+data class Category(val label: String, val ids: List<String>)
+
+/**
+ * Searches the region's search.sqlite on the phone: no network. Text search
+ * goes through the FTS4 table, nearby places through the grid cells.
+ */
+object Search {
+    private const val CELL = 100 // 0.01 degrees, as in the packager
+
+    val CATEGORIES = listOf(
+        Category("Bars", listOf("bar")),
+        Category("Cafés", listOf("cafe")),
+        Category("Restaurants", listOf("restaurant", "fast_food")),
+        Category("Supermarkt", listOf("supermarket")),
+        Category("Bäcker", listOf("bakery")),
+        Category("Kiosk", listOf("kiosk")),
+        Category("Fitness", listOf("gym", "sport", "swimming")),
+        Category("Apotheke", listOf("pharmacy")),
+        Category("Drogerie", listOf("drugstore")),
+        Category("Arzt", listOf("doctor", "hospital")),
+        Category("Geldautomat", listOf("atm", "bank")),
+        Category("Bahnhof", listOf("station")),
+        Category("Tanken", listOf("fuel", "charging")),
+        Category("Parken", listOf("parking")),
+        Category("Toiletten", listOf("toilets")),
+        Category("Kultur", listOf("culture", "sight")),
+        Category("Parks", listOf("park")),
+        Category("Hotels", listOf("hotel")),
+    )
+
+    private val LABELS = mapOf(
+        "bar" to "Bar", "cafe" to "Café", "restaurant" to "Restaurant", "fast_food" to "Imbiss",
+        "gym" to "Fitnessstudio", "sport" to "Sport", "swimming" to "Schwimmbad",
+        "supermarket" to "Supermarkt", "bakery" to "Bäcker", "kiosk" to "Kiosk",
+        "drugstore" to "Drogerie", "pharmacy" to "Apotheke", "doctor" to "Arzt",
+        "hospital" to "Krankenhaus", "atm" to "Geldautomat", "bank" to "Bank",
+        "fuel" to "Tankstelle", "charging" to "Ladestation", "parking" to "Parkplatz",
+        "bike_rental" to "Fahrradverleih", "toilets" to "Toilette", "post" to "Post",
+        "culture" to "Kultur", "hotel" to "Hotel", "sight" to "Sehenswürdigkeit",
+        "park" to "Park", "station" to "Bahnhof",
+    )
+
+    fun label(category: String?) = LABELS[category] ?: category ?: "Ort"
+
+    fun localityLabel(place: String?) = when (place) {
+        "city" -> "Stadt"
+        "town" -> "Stadt"
+        "village" -> "Dorf"
+        "suburb" -> "Stadtteil"
+        "quarter", "neighbourhood" -> "Viertel"
+        "hamlet" -> "Weiler"
+        else -> "Ort"
+    }
+
+    private var openPath: String? = null
+    private var db: SQLiteDatabase? = null
+
+    fun file(context: Context, region: String): File? =
+        File(Packages.dir(context, region), "search.sqlite").takeIf { it.isFile && it.length() > 0 }
+
+    @Synchronized
+    private fun db(context: Context): SQLiteDatabase? {
+        val file = file(context, Prefs.region(context)) ?: return null
+        val path = file.absolutePath
+        val stamp = "$path:${file.lastModified()}"
+        if (stamp != openPath) {
+            db?.close()
+            db = runCatching {
+                SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+            }.getOrNull()
+            openPath = stamp
+        }
+        return db
+    }
+
+    fun available(context: Context) = file(context, Prefs.region(context)) != null
+
+    /** Words as FTS prefix terms; "strasse" also finds "Straße". */
+    private fun terms(query: String): List<String> =
+        query.lowercase()
+            .replace("strasse", "straße").replace("str.", "str")
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.isNotEmpty() }
+
+    /** Text search, nearest to (lat, lon) first. Streets and places before single addresses unless a number is typed. */
+    @Synchronized
+    fun find(context: Context, query: String, lat: Double, lon: Double, limit: Int = 40): List<Place> {
+        val db = db(context) ?: return emptyList()
+        val words = terms(query)
+        if (words.isEmpty() || words.joinToString("").length < 2) return emptyList()
+        val hasNumber = words.any { it.first().isDigit() }
+        val k = cos(lat * PI / 180)
+        val order = (if (hasNumber) "" else "(p.kind = 'address'), ") +
+            "((p.lat - $lat) * (p.lat - $lat) + (p.lon - $lon) * (p.lon - $lon) * ${k * k})"
+        val match = words.joinToString(" ") { "$it*" }
+        return try {
+            db.rawQuery(
+                "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
+                    "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? ORDER BY $order LIMIT $limit",
+                arrayOf(match),
+            ).use { read(it, lat, lon) }
+        } catch (e: Exception) {
+            // Should FTS fail on this phone, search plainly (slower).
+            val like = words.map { "%$it%" }
+            val where = like.joinToString(" AND ") { "(lower(p.name) LIKE ? OR lower(p.street) LIKE ? OR p.housenumber LIKE ? OR p.postcode LIKE ?)" }
+            db.rawQuery(
+                "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
+                    "FROM place p WHERE $where ORDER BY $order LIMIT $limit",
+                like.flatMap { listOf(it, it, it, it) }.toTypedArray(),
+            ).use { read(it, lat, lon) }
+        }
+    }
+
+    /** Places of these categories within about [radius] metres, nearest first. */
+    @Synchronized
+    fun nearby(context: Context, ids: List<String>, lat: Double, lon: Double, radius: Double = 1500.0, limit: Int = 60): List<Place> {
+        val db = db(context) ?: return emptyList()
+        val dLat = radius / 111_000.0
+        val dLon = radius / (111_000.0 * cos(lat * PI / 180))
+        val cells = mutableListOf<Long>()
+        var y = floor((lat - dLat) * CELL).toLong()
+        while (y <= floor((lat + dLat) * CELL).toLong()) {
+            var x = floor((lon - dLon) * CELL).toLong()
+            while (x <= floor((lon + dLon) * CELL).toLong()) {
+                cells += y * 100000 + x
+                x++
+            }
+            y++
+        }
+        val sql = "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
+            "WHERE cell IN (${cells.joinToString(",")}) AND category IN (${ids.joinToString(",") { "?" }}) AND kind = 'poi'"
+        return db.rawQuery(sql, ids.toTypedArray()).use { read(it, lat, lon) }
+            .filter { it.distance <= radius }
+            .sortedBy { it.distance }
+            .take(limit)
+    }
+
+    private fun read(c: Cursor, lat: Double, lon: Double): List<Place> {
+        val out = ArrayList<Place>(c.count)
+        while (c.moveToNext()) {
+            val pLat = c.getDouble(8)
+            val pLon = c.getDouble(9)
+            out += Place(
+                id = c.getLong(0),
+                kind = c.getString(1),
+                name = c.getString(2),
+                category = c.getString(3),
+                street = c.getString(4),
+                housenumber = c.getString(5),
+                postcode = c.getString(6),
+                city = c.getString(7),
+                lat = pLat,
+                lon = pLon,
+                distance = metres(lat, lon, pLat, pLon),
+            )
+        }
+        return out
+    }
+
+    fun metres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6_371_000.0
+        val p1 = lat1 * PI / 180
+        val p2 = lat2 * PI / 180
+        val dp = (lat2 - lat1) * PI / 180
+        val dl = (lon2 - lon1) * PI / 180
+        val a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
+        return 2 * r * atan2(sqrt(a), sqrt(1 - a))
+    }
+
+    fun distanceText(m: Double) = when {
+        m < 1000 -> "${(m / 10).toInt() * 10} m"
+        m < 10_000 -> "%.1f km".format(m / 1000).replace('.', ',')
+        else -> "${(m / 1000).toInt()} km"
+    }
+}
