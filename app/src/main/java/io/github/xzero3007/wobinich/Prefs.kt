@@ -1,0 +1,47 @@
+package io.github.xzero3007.wobinich
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** The app's few settings, in plain SharedPreferences. */
+object Prefs {
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences("wo-bin-ich", Context.MODE_PRIVATE)
+
+    /** The home server's address, e.g. http://192.168.1.10:8088 */
+    fun server(context: Context): String = prefs(context).getString("server", "") ?: ""
+
+    fun setServer(context: Context, value: String) {
+        var url = value.trim()
+        if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
+        prefs(context).edit().putString("server", url.trimEnd('/')).apply()
+    }
+
+    /** The region shown on the map. */
+    fun region(context: Context): String = prefs(context).getString("region", "koeln") ?: "koeln"
+
+    fun setRegion(context: Context, id: String) = prefs(context).edit().putString("region", id).apply()
+
+    fun hash(context: Context, region: String, file: String): String? =
+        prefs(context).getString("hash:$region/$file", null)
+
+    fun setHash(context: Context, region: String, file: String, hash: String) =
+        prefs(context).edit().putString("hash:$region/$file", hash).apply()
+
+    /** The last map view: latitude, longitude, zoom. Köln's centre at first. */
+    fun camera(context: Context): Triple<Double, Double, Double> {
+        val p = prefs(context)
+        return Triple(
+            p.getFloat("lat", 50.9375f).toDouble(),
+            p.getFloat("lon", 6.9603f).toDouble(),
+            p.getFloat("zoom", 12f).toDouble(),
+        )
+    }
+
+    fun setCamera(context: Context, lat: Double, lon: Double, zoom: Double) =
+        prefs(context).edit()
+            .putFloat("lat", lat.toFloat())
+            .putFloat("lon", lon.toFloat())
+            .putFloat("zoom", zoom.toFloat())
+            .apply()
+}
