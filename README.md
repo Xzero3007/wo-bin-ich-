@@ -15,7 +15,7 @@ Every change on `main` builds an APK on GitHub: open
 [Releases](https://github.com/Xzero3007/wo-bin-ich-/releases), download the
 newest `wo-bin-ich-….apk` on the phone and install it. In the app, open
 **Pakete**, enter the home server's address (for example
-`http://192.168.1.10:8088`) and load a region over Wi-Fi.
+`http://192.168.1.10:8095`) and load a region over Wi-Fi.
 
 The test builds are signed with a key kept in this repo
 (`app/test.keystore`), so each build installs over the last one. Before the

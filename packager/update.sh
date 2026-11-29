@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 [ -f .env ] && set -a && . ./.env && set +a
 REGION="${1:-${REGION:-koeln}}"
 DATA_DIR="${DATA_DIR:-/mnt/user/appdata/wo-bin-ich}"
-PORT="${PORT:-8088}"
+PORT="${PORT:-8095}"
 VALHALLA_IMAGE="${VALHALLA_IMAGE:-ghcr.io/valhalla/valhalla:latest}"
 PLANETILER_IMAGE="${PLANETILER_IMAGE:-ghcr.io/onthegomap/planetiler:latest}"
 mkdir -p "$DATA_DIR/out/$REGION" "$DATA_DIR/public"

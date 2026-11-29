@@ -46,7 +46,7 @@ cp .env.example .env        # optional: DATA_DIR, PORT
 ```
 
 The file server (container `wo-bin-ich-serve`, nginx) answers on
-`http://<server>:8088/`; `manifest.json` lists the regions. `compose.yaml`
+`http://<server>:8095/`; `manifest.json` lists the regions. `compose.yaml`
 does the same for those who prefer Docker Compose.
 
 On Unraid: put this folder on a share (for example

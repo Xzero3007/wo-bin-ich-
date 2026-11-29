@@ -16,6 +16,11 @@
   "berlin": {
     "name": "Berlin",
     "level": "city",
-    "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "berlin-hk"
+      }
+    ]
   }
 }
