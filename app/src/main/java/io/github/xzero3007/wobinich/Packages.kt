@@ -35,6 +35,8 @@ data class Region(
     val sources: List<Source> = emptyList(),
     /** The credit line the server writes for the region. */
     val attribution: String = "",
+    /** city, region, state or country, as the manifest says; older servers give none. */
+    val level: String = "city",
 ) {
     val totalBytes get() = files.sumOf { it.size }
     val complete get() = files.isNotEmpty() && files.all { it.name in upToDate }
@@ -155,6 +157,21 @@ object Packages {
         }
     }
 
+    /** Levels in the order the package list shows them, with their headings. */
+    val LEVELS = listOf("city" to "Städte", "region" to "Regionen", "state" to "Bundesländer", "country" to "Deutschland")
+
+    /** True when any file of the region is on the phone. */
+    fun onPhone(context: Context, region: String) = FILES.any { File(dir(context, region), it).isFile }
+
+    /** Frees the space of a region that is not shown, e.g. after loading a larger one. */
+    fun remove(context: Context, regionId: String) {
+        if (job?.isActive == true || Prefs.region(context) == regionId) return
+        dir(context, regionId).deleteRecursively()
+        _state.update { s ->
+            s.copy(regions = s.regions.map { if (it.id == regionId) it.copy(upToDate = emptySet()) else it }, status = "Gelöscht.")
+        }
+    }
+
     /** Tells the map that the shown region changed. */
     fun changed() = _state.update { it.copy(revision = it.revision + 1) }
 
@@ -180,7 +197,7 @@ object Packages {
                     }
                 }
             } ?: emptyList()
-            Region(id, r.optString("name", id), r.optString("built"), list, upToDate, sources, r.optString("attribution"))
+            Region(id, r.optString("name", id), r.optString("built"), list, upToDate, sources, r.optString("attribution"), r.optString("level", "city"))
         }.sortedBy { it.name }.toList()
     }
 

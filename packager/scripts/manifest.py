@@ -46,6 +46,8 @@ def main(region):
             manifest = json.load(f)
     manifest["regions"][region] = {
         "name": regions[region]["name"],
+        # city, region, state or country: the app groups its list by it.
+        "level": regions[region].get("level", "city"),
         "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "files": {
             n: {"size": os.path.getsize(os.path.join(dst, n)), "sha256": sha256(os.path.join(dst, n))}

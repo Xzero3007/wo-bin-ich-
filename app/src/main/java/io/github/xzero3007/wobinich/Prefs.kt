@@ -61,6 +61,12 @@ object Prefs {
         writePlaces(context, list + place)
     }
 
+    /** Gives a saved place a new name; it keeps its spot in the list. */
+    fun renamePlace(context: Context, place: SavedPlace, name: String) {
+        val clean = name.trim().ifBlank { return }
+        writePlaces(context, places(context).map { if (it == place) it.copy(name = clean) else it })
+    }
+
     fun removePlace(context: Context, place: SavedPlace) =
         writePlaces(context, places(context).filterNot { it.name == place.name && it.lat == place.lat && it.lon == place.lon })
 
