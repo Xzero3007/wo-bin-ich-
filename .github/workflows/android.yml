@@ -23,6 +23,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       # GitHub's Ubuntu runners come with the Android SDK (ANDROID_HOME);
       # Gradle fetches a missing platform by itself.
+      - name: Unit tests
+        run: ./gradlew --no-daemon testReleaseUnitTest
       - name: Build the APK
         run: ./gradlew --no-daemon assembleRelease
       - name: Name the APK

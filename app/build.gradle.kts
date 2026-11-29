@@ -14,6 +14,9 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        // The routing engine is native code: only the phones' 64-bit ARM
+        // build goes in, which keeps the APK small.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
@@ -48,6 +51,10 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        // MapLibre and Valhalla may both bring the C++ runtime.
+        jniLibs { pickFirsts += "**/libc++_shared.so" }
+    }
     androidResources {
         // The map file is read by MapLibre straight from disk; keep style
         // and glyph assets uncompressed so they load fast.
@@ -65,4 +72,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.maplibre.gl:android-sdk:13.8.0")
+    // Offline routing on the phone (Valhalla, MIT).
+    implementation("io.github.rallista:valhalla-mobile:0.6.4")
+
+    testImplementation("junit:junit:4.13.2")
+    // Android's org.json is only a stub in JVM tests.
+    testImplementation("org.json:json:20240303")
 }

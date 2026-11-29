@@ -1,0 +1,65 @@
+package io.github.xzero3007.wobinich
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.TimeZone
+
+class RoutingTest {
+    @Test
+    fun decodesGooglesExample() {
+        val pts = Geo.decode("_p~iF~ps|U_ulLnnqC_mqNvxq`@", 5)
+        assertEquals(3, pts.size)
+        assertEquals(38.5, pts[0].lat, 1e-9)
+        assertEquals(-120.2, pts[0].lon, 1e-9)
+        assertEquals(43.252, pts[2].lat, 1e-9)
+        assertEquals(-126.453, pts[2].lon, 1e-9)
+    }
+
+    @Test
+    fun snapsAndMeasuresAlongALine() {
+        // About 111 m per 0.001° latitude.
+        val line = listOf(Pt(50.0, 7.0), Pt(50.001, 7.0), Pt(50.002, 7.0))
+        val snap = Geo.snap(line, Pt(50.0005, 7.0001))!!
+        assertEquals(0, snap.segment)
+        assertEquals(0.5, snap.t, 0.01)
+        assertTrue(snap.off in 5.0..9.0)
+        assertEquals(167.0, Geo.along(line, snap, 2), 2.0)
+    }
+
+    @Test
+    fun readsAValhallaRoute() {
+        val raw = """{"trip":{"summary":{"length":1.25,"time":900},"legs":[{"shape":"_p~iF~ps|U_ulLnnqC",
+            "maneuvers":[{"type":1,"instruction":"Gehen Sie nach Norden.","verbal_pre_transition_instruction":"Gehen Sie nach Norden.","length":1.2,"begin_shape_index":0},
+            {"type":4,"instruction":"Sie haben Ihr Ziel erreicht.","length":0,"begin_shape_index":1}]}]}}"""
+        val r = Router.parse(raw, Mode.FOOT)
+        assertEquals(1250.0, r.length, 0.01)
+        assertEquals(2, r.maneuvers.size)
+        assertEquals(1, r.maneuvers[1].begin)
+        assertEquals("Sie haben Ihr Ziel erreicht.", r.maneuvers[1].verbalPre)
+        assertEquals(2, r.line.size)
+    }
+
+    @Test
+    fun readsTransitousConnections() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Berlin"))
+        val body = """{"itineraries":[{"duration":1800,"startTime":"2026-11-29T09:05:00Z","endTime":"2026-11-29T09:35:00Z","transfers":0,
+            "legs":[{"mode":"WALK","startTime":"2026-11-29T09:05:00Z","endTime":"2026-11-29T09:10:00Z","distance":320,
+              "from":{"name":"Start","lat":50.9,"lon":6.9},"to":{"name":"Neumarkt","lat":50.93,"lon":6.94},
+              "legGeometry":{"points":"_p~iF~ps|U","precision":5,"length":1}},
+             {"mode":"TRAM","displayName":"1","headsign":"Weiden West","startTime":"2026-11-29T09:12:00Z","scheduledStartTime":"2026-11-29T09:10:00Z",
+              "endTime":"2026-11-29T09:35:00Z","from":{"name":"Neumarkt","lat":50.93,"lon":6.94,"track":"2"},"to":{"name":"Weiden","lat":50.94,"lon":6.83},
+              "legGeometry":{"points":"_p~iF~ps|U_ulLnnqC","precision":5,"length":2}}]}]}"""
+        val list = Transit.parse(body)
+        assertEquals(1, list.size)
+        val t = list[0]
+        assertEquals("10:05", t.start)
+        assertEquals(2, t.legs.size)
+        assertTrue(t.legs[0].walk)
+        assertEquals("1", t.legs[1].line)
+        assertEquals("10:12", t.legs[1].start)
+        assertEquals("10:10", t.legs[1].plannedStart)
+        assertEquals("2", t.legs[1].track)
+        assertEquals(2, t.legs[1].shape.size)
+    }
+}
