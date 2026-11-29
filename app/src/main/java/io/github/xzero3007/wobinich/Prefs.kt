@@ -28,6 +28,11 @@ object Prefs {
     fun setHash(context: Context, region: String, file: String, hash: String) =
         prefs(context).edit().putString("hash:$region/$file", hash).apply()
 
+    /** Follow the position while the app is open (Settings → Pakete). */
+    fun alwaysLocate(context: Context): Boolean = prefs(context).getBoolean("always_locate", false)
+
+    fun setAlwaysLocate(context: Context, on: Boolean) = prefs(context).edit().putBoolean("always_locate", on).apply()
+
     /** The town the address search is limited to. Köln at first. */
     fun city(context: Context): City {
         val p = prefs(context)

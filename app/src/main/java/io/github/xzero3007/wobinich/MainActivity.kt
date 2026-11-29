@@ -1,6 +1,7 @@
 package io.github.xzero3007.wobinich
 
 import android.Manifest
+import android.location.Location
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -128,6 +130,7 @@ class MainActivity : ComponentActivity() {
                     hasMap = { Packages.mapFile(this, Prefs.region(this)) != null },
                     onPackagesChanged = { loadStyle(force = false) },
                     onLocation = { showLocation(it) },
+                    onQuick = { moveTo(it) },
                     center = { center() },
                     onPlaces = { list, sel, fit -> showPlaces(list, sel, fit = fit) },
                 )
@@ -241,6 +244,12 @@ class MainActivity : ComponentActivity() {
                 return
             }
         }
+        moveTo(location)
+    }
+
+    /** Puts the position on the map, quietly. */
+    @SuppressLint("MissingPermission")
+    private fun moveTo(location: Location) {
         val m = map
         val s = style
         if (m == null || s == null) {
@@ -261,8 +270,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume() }
+    override fun onResume() {
+        super.onResume()
+        mapView.onResume()
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (Prefs.alwaysLocate(this) && granted) Follow.start(this) { moveTo(it) }
+    }
     override fun onPause() {
+        Follow.stop(this)
         map?.cameraPosition?.let { c ->
             c.target?.let { Prefs.setCamera(this, it.latitude, it.longitude, c.zoom) }
         }
@@ -285,6 +301,7 @@ private fun App(
     hasMap: () -> Boolean,
     onPackagesChanged: () -> Unit,
     onLocation: (Fix) -> Unit,
+    onQuick: (Location) -> Unit,
     center: () -> Pair<Double, Double>,
     onPlaces: (List<Place>, Place?, Boolean) -> Unit,
 ) {
@@ -336,7 +353,7 @@ private fun App(
 
     fun locate() {
         locating = true
-        Locate.once(context) { locating = false; onLocation(it) }
+        Locate.once(context, quick = { onQuick(it) }) { locating = false; onLocation(it) }
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
@@ -675,6 +692,15 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
             Spacer(Modifier.height(8.dp))
             Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
+            var always by remember { mutableStateOf(Prefs.alwaysLocate(context)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Standort dauerhaft an, solange die App offen ist", Modifier.weight(1f))
+                Switch(checked = always, onCheckedChange = {
+                    always = it
+                    Prefs.setAlwaysLocate(context, it)
+                    if (!it) Follow.stop(context)
+                })
+            }
             Text(
                 "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
                 style = MaterialTheme.typography.bodySmall,
