@@ -92,6 +92,7 @@ import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.maps.MapLibreMap
@@ -126,6 +127,8 @@ class MainActivity : ComponentActivity() {
     private val tapped = mutableStateOf<Any?>(null)
     /** Raised for every new look of the map's symbols, so an older load is dropped. */
     private var layerLoad = 0
+    /** The region the map shows, raised when the map moved into another one by itself. */
+    private val shownRegion = mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -139,7 +142,7 @@ class MainActivity : ComponentActivity() {
             m.uiSettings.isRotateGesturesEnabled = true
             m.uiSettings.isCompassEnabled = true
             loadStyle(force = true)
-            m.addOnCameraIdleListener { refreshLayers() }
+            m.addOnCameraIdleListener { followRegion(); refreshLayers() }
             m.addOnMapClickListener { point ->
                 val px = m.projection.toScreenLocation(point)
                 val r = 14 * resources.displayMetrics.density
@@ -165,9 +168,36 @@ class MainActivity : ComponentActivity() {
                     onFollow = { follow(it) },
                     tapped = tapped,
                     onLayersChanged = { refreshLayers() },
+                    shownRegion = shownRegion,
+                    onShowRegion = { showRegion(it) },
                 )
             }
         }
+    }
+
+    /**
+     * When the map's middle is in another region on the phone (Berlin while
+     * Köln shows), that region's map is loaded: the smallest one holding it.
+     */
+    private fun followRegion() {
+        val t = map?.cameraPosition?.target ?: return
+        val here = Regions.at(this, t.latitude, t.longitude) ?: return
+        if (here == Prefs.region(this)) return
+        Prefs.setRegion(this, here)
+        loadStyle(force = false)
+        shownRegion.value = here
+    }
+
+    /** "Anzeigen" in the packages: the map goes to that region. */
+    private fun showRegion(id: String) {
+        Prefs.setRegion(this, id)
+        loadStyle(force = false)
+        shownRegion.value = id
+        val box = Regions.get(this, id) ?: return
+        val m = map ?: return
+        val here = m.cameraPosition.target
+        if (here != null && box.contains(here.latitude, here.longitude)) return
+        m.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(box.north, box.east, box.south, box.west), 40))
     }
 
     /** Builds the style around the region's local map file. */
@@ -318,9 +348,9 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Stops and places as symbols, under the route line. What shows depends
-     * on the zoom: main stations from 11, rail stops from 13, buses from 15;
-     * names from 14 (buses 16); places as dots from 14.5, with sign and name
-     * from 16.
+     * on the zoom: main stations from 10, rail stops from 12, buses from 14;
+     * names from 12.5 (rail 13.5, buses 15.5); places as dots from 12.5, with
+     * their sign from 14 and name from 15.5.
      */
     private fun addSymbolLayers(s: Style) {
         s.addSource(GeoJsonSource(STOPS))
@@ -332,13 +362,13 @@ class MainActivity : ComponentActivity() {
                 PropertyFactory.circleRadius(4f),
                 PropertyFactory.circleStrokeColor(Expression.color(0xFFFFFFFF.toInt())),
                 PropertyFactory.circleStrokeWidth(1.5f),
-            ).apply { minZoom = 14.5f; maxZoom = 16f },
+            ).apply { minZoom = 12.5f; maxZoom = 14f },
             below,
         )
         s.addLayerBelow(
             SymbolLayer("$POIS-pin", POIS).withProperties(
                 PropertyFactory.iconImage(Expression.get("pin")),
-                PropertyFactory.textField(Expression.step(Expression.zoom(), Expression.literal(""), Expression.stop(16.5, Expression.get("title")))),
+                PropertyFactory.textField(Expression.step(Expression.zoom(), Expression.literal(""), Expression.stop(15.5, Expression.get("title")))),
                 PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
                 PropertyFactory.textSize(11f),
                 PropertyFactory.textAnchor("top"),
@@ -346,7 +376,7 @@ class MainActivity : ComponentActivity() {
                 PropertyFactory.textOptional(true),
                 PropertyFactory.textHaloColor(Expression.color(0xFFFFFFFF.toInt())),
                 PropertyFactory.textHaloWidth(1.5f),
-            ).apply { minZoom = 16f },
+            ).apply { minZoom = 14f },
             below,
         )
         fun stops(id: String, filter: Expression, min: Float, namesFrom: Double) = SymbolLayer(id, STOPS).withProperties(
@@ -362,9 +392,9 @@ class MainActivity : ComponentActivity() {
             PropertyFactory.textHaloWidth(1.5f),
         ).withFilter(filter).apply { minZoom = min }
         val rank = Expression.get("rank")
-        s.addLayerBelow(stops("$STOPS-bus", Expression.eq(rank, Expression.literal(3)), 15f, 16.0), below)
-        s.addLayerBelow(stops("$STOPS-rail", Expression.any(Expression.eq(rank, Expression.literal(1)), Expression.eq(rank, Expression.literal(2))), 13f, 14.0), below)
-        s.addLayerBelow(stops("$STOPS-main", Expression.eq(rank, Expression.literal(0)), 11f, 14.0), below)
+        s.addLayerBelow(stops("$STOPS-bus", Expression.eq(rank, Expression.literal(3)), 14f, 15.5), below)
+        s.addLayerBelow(stops("$STOPS-rail", Expression.any(Expression.eq(rank, Expression.literal(1)), Expression.eq(rank, Expression.literal(2))), 12f, 13.5), below)
+        s.addLayerBelow(stops("$STOPS-main", Expression.eq(rank, Expression.literal(0)), 10f, 12.5), below)
     }
 
     /** Loads the symbols for what the screen shows, off the main thread; only the newest load is used. */
@@ -372,7 +402,7 @@ class MainActivity : ComponentActivity() {
         val m = map ?: return
         val zoom = m.cameraPosition.zoom
         val load = ++layerLoad
-        if (zoom < 11) {
+        if (zoom < 10) {
             style?.getSourceAs<GeoJsonSource>(STOPS)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
             style?.getSourceAs<GeoJsonSource>(POIS)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
             return
@@ -392,7 +422,7 @@ class MainActivity : ComponentActivity() {
         val density = resources.displayMetrics.density
         Thread {
             val stops = runCatching { MapLayers.stops(app, south, west, north, east, kinds) }.getOrDefault(emptyList())
-            val pois = if (zoom >= 14.5) runCatching { MapLayers.places(app, south, west, north, east, groups) }.getOrDefault(emptyList()) else emptyList()
+            val pois = if (zoom >= 12.5) runCatching { MapLayers.places(app, south, west, north, east, groups) }.getOrDefault(emptyList()) else emptyList()
             val badges = stops.map { it.badge to it }.distinctBy { it.first }
             runOnUiThread {
                 if (load != layerLoad) return@runOnUiThread
@@ -433,7 +463,7 @@ class MainActivity : ComponentActivity() {
             )
         } else if (f.hasProperty("pin")) {
             val id = f.getNumberProperty("id").toLong()
-            Search.byId(this, id) ?: Place(id, "poi", f.getStringProperty("title"), null, null, null, null, null, pt.latitude(), pt.longitude(), 0.0)
+            Search.byId(this, id, pt.latitude(), pt.longitude()) ?: Place(id, "poi", f.getStringProperty("title"), null, null, null, null, null, pt.latitude(), pt.longitude(), 0.0)
         } else null
     }
 
@@ -531,6 +561,8 @@ private fun App(
     onFollow: (Location) -> Unit,
     tapped: androidx.compose.runtime.MutableState<Any?>,
     onLayersChanged: () -> Unit,
+    shownRegion: androidx.compose.runtime.MutableState<String>,
+    onShowRegion: (String) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
@@ -547,6 +579,8 @@ private fun App(
     // Addresses and streets are searched only around this town.
     var city by remember { mutableStateOf(Prefs.city(context)) }
     var pickCity by remember { mutableStateOf(false) }
+    // Set when the town changes along with a pick (Berlin from Köln): the shown result stays.
+    val keepResults = remember { booleanArrayOf(false) }
     var saved by remember { mutableStateOf(Prefs.places(context)) }
     val focus = LocalFocusManager.current
 
@@ -584,11 +618,22 @@ private fun App(
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
+    // The map moved into another region by itself: addresses are searched in its nearest town.
+    LaunchedEffect(shownRegion.value) {
+        val region = shownRegion.value
+        if (region.isEmpty() || Regions.at(context, city.lat, city.lon) == region) return@LaunchedEffect
+        val (lat, lon) = center()
+        val town = withContext(Dispatchers.IO) { runCatching { Search.nearestTown(context, lat, lon) }.getOrNull() } ?: return@LaunchedEffect
+        Prefs.setCity(context, town)
+        keepResults[0] = query.isNotBlank() || category != null
+        city = town
+    }
     // Places renamed or removed in settings show on the buttons at once.
     LaunchedEffect(showPackages) { if (!showPackages) saved = Prefs.places(context) }
 
     // Searches run on the phone's search package, a moment after typing stops.
     LaunchedEffect(query, category, state.revision, city) {
+        if (keepResults[0]) { keepResults[0] = false; return@LaunchedEffect }
         val cat = category
         if (query.isBlank() && cat == null) {
             results = emptyList(); searched = false
@@ -920,6 +965,13 @@ private fun App(
                                     focus.clearFocus()
                                     selected = p
                                     onPlaces(results, p, false)
+                                    // A town picked (Berlin while Köln shows): its addresses are searched next.
+                                    if (p.kind == "locality" && p.category in setOf("city", "town") && p.name != null && p.name != city.name) {
+                                        val town = City(p.name, p.lat, p.lon)
+                                        Prefs.setCity(context, town)
+                                        keepResults[0] = true
+                                        city = town
+                                    }
                                 }
                                 // A street completes the field and keyboard stays, for a house number;
                                 // its pin shows the street on the map.
@@ -1144,7 +1196,7 @@ private fun App(
 
         if (showPackages) {
             BackHandler { showPackages = false }
-            PackagesScreen(state = state, onClose = { showPackages = false })
+            PackagesScreen(state = state, onClose = { showPackages = false }, onShow = { onShowRegion(it); Packages.changed(); showPackages = false })
         }
     }
 }
@@ -1209,7 +1261,7 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
 }
 
 @Composable
-private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
+private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var server by remember { mutableStateOf(Prefs.server(context)) }
 
@@ -1274,9 +1326,7 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                         val active = Prefs.region(context) == region.id
                         if (region.complete) {
                             OutlinedButton(enabled = !active, onClick = {
-                                Prefs.setRegion(context, region.id)
-                                Packages.changed()
-                                onClose()
+                                onShow(region.id)
                             }) { Text(if (active) "Wird angezeigt" else "Anzeigen") }
                         } else {
                             Button(enabled = !state.busy, onClick = { Packages.download(context, region.id) }) {
@@ -1778,6 +1828,8 @@ private fun LineBadge(line: String, mode: String?) {
 /** Which symbols the map shows: transit kinds and place groups; kept in the settings. */
 @Composable
 private fun LayersSheet(off: Set<String>, onChange: (Set<String>) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hasStops = remember { Search.hasStops(context) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).navigationBarsPadding().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1795,6 +1847,13 @@ private fun LayersSheet(off: Set<String>, onChange: (Set<String>) -> Unit) {
                 )
             }
         }
+        if (!hasStops) {
+            Text(
+                "Dein Suchpaket hat noch keine Haltestellen. Baue das Paket auf dem Server mit dem neuen Packager neu und lade es dann unter Pakete.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Text("ORTE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         for (g in MapLayers.GROUPS) {
             val on = g.id !in off
@@ -1808,7 +1867,7 @@ private fun LayersSheet(off: Set<String>, onChange: (Set<String>) -> Unit) {
             }
         }
         Text(
-            "Alles kommt aus dem Suchpaket auf dem Handy, ohne Internet. Nur die Abfahrtszeiten an einer Haltestelle werden online geholt, wenn du sie antippst. Haltestellen erscheinen nach dem nächsten Paket-Update deines Servers.",
+            "Alles kommt aus dem Suchpaket auf dem Handy, ohne Internet. Nur die Abfahrtszeiten an einer Haltestelle werden online geholt, wenn du sie antippst.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

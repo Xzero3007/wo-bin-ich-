@@ -52,12 +52,11 @@ object Router {
     fun file(context: Context, region: String = Prefs.region(context)): File? =
         File(Packages.dir(context, region), "routing.tar").takeIf { it.isFile && it.length() > 0 }
 
-    fun available(context: Context) = file(context) != null
 
     /** One engine kept open (it maps the tiles once); opened again only when the file changed. */
     @Synchronized
-    private fun engine(context: Context): Valhalla {
-        val f = file(context) ?: throw RouteError("Das Routing-Paket fehlt auf dem Handy. Lade es unter Pakete.")
+    private fun engine(context: Context, region: String): Valhalla {
+        val f = file(context, region) ?: throw RouteError("Das Routing-Paket fehlt auf dem Handy. Lade es unter Pakete.")
         val stamp = "${f.absolutePath}:${f.lastModified()}"
         valhalla?.takeIf { stamp == openStamp }?.let { return it }
         valhalla?.close()
@@ -78,7 +77,8 @@ object Router {
             .put("costing", costing)
             .put("directions_options", JSONObject().put("language", "de-DE").put("units", "kilometers"))
         val raw = try {
-            engine(context).routeRaw(request.toString())
+            // The smallest region on the phone holding start and destination.
+            engine(context, Regions.covering(context, from, to) ?: Prefs.region(context)).routeRaw(request.toString())
         } catch (e: RouteError) {
             throw e
         } catch (e: Exception) {
