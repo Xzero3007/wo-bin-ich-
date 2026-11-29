@@ -42,6 +42,7 @@ data class Place(
                 "poi" -> Search.label(category)
                 "street" -> "Straße"
                 "locality" -> Search.localityLabel(category)
+                "stop" -> category
                 else -> null
             }
             return listOfNotNull(what, address.ifBlank { null }).joinToString(" · ")
@@ -77,6 +78,7 @@ object Search {
         Category("Arzt", listOf("doctor", "hospital")),
         Category("Geldautomat", listOf("atm", "bank")),
         Category("Bahnhof", listOf("station")),
+        Category("Park", listOf("park")),
         Category("Tanken", listOf("fuel", "charging")),
         Category("Parken", listOf("parking")),
         Category("Toiletten", listOf("toilets")),
@@ -143,6 +145,40 @@ object Search {
     }
 
     fun available(context: Context) = file(context, Prefs.region(context)) != null || allRegions(context).isNotEmpty()
+
+    /**
+     * Transit stops whose name holds every word, within about 40 km, transfer
+     * points joined: train stations first, then S/U-Bahn, tram, bus, each by
+     * distance. [category] carries what stops there and its lines.
+     */
+    fun stops(context: Context, query: String, lat: Double, lon: Double, limit: Int = 12): List<Place> {
+        val words = terms(query).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val db = dbAt(context, lat, lon) ?: return emptyList()
+        val d = 0.36
+        val raw = runCatching {
+            db.rawQuery(
+                "SELECT name, kind, lines, lat, lon FROM stop WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND " +
+                    words.joinToString(" AND ") { "lower(name) LIKE ?" } + " LIMIT 400",
+                (listOf((lat - d).toString(), (lat + d).toString(), (lon - d * 1.6).toString(), (lon + d * 1.6).toString()) +
+                    words.map { "%$it%" }).toTypedArray(),
+            ).use { c ->
+                val out = ArrayList<Stop>()
+                while (c.moveToNext()) {
+                    out += Stop(c.getString(0), listOf(c.getString(1)), c.getString(2)?.split(";")?.filter { it.isNotBlank() } ?: emptyList(), c.getDouble(3), c.getDouble(4))
+                }
+                out
+            }
+        }.getOrDefault(emptyList()) // a package from before the stop table
+        return MapLayers.join(raw)
+            .map { it to metres(lat, lon, it.lat, it.lon) }
+            .sortedWith(compareBy({ !it.first.name.lowercase().startsWith(words[0]) }, { it.first.rank }, { it.second }))
+            .take(limit)
+            .mapIndexed { i, (st, dist) ->
+                val lines = st.lines.take(6).joinToString(", ")
+                Place(-2_000_000L - i, "stop", st.name, st.kindText + if (lines.isNotEmpty()) " · $lines" else "", null, null, null, null, st.lat, st.lon, dist)
+            }
+    }
 
     /** The nearest city or town to a point, from the region holding it. */
     fun nearestTown(context: Context, lat: Double, lon: Double): City? {

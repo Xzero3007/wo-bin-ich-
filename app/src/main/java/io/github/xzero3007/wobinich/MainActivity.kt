@@ -615,6 +615,8 @@ private fun App(
     var searchFocused by remember { mutableStateOf(false) }
     // "Ab hier" at a stop: the next route starts there instead of at the position.
     var pendingFrom by remember { mutableStateOf<Pair<String, Pt>?>(null) }
+    // The route starts at a stop: stops are searched first, station to station goes by train.
+    var fromIsStop by remember { mutableStateOf(false) }
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -715,6 +717,7 @@ private fun App(
         stopNavigation()
         routeTo = null; routeFrom = null; route = null; trips = emptyList(); trip = null; routeError = null
         fromName = "Mein Standort"
+        fromIsStop = false
         onRoute(emptyList(), false)
         onPlaces(results, selected, false)
     }
@@ -727,7 +730,11 @@ private fun App(
         if (from != null) {
             fromName = from.first
             routeFrom = from.second
+            fromIsStop = true
+            // From one station to another: the train connection is what is wanted.
+            if (p.kind == "stop") mode = Mode.TRANSIT
         } else {
+            fromIsStop = false
             routeFrom = null
             fromName = "Mein Standort"
             askLocation { locateStart() }
@@ -909,7 +916,7 @@ private fun App(
                             colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
                         )
                     }
-                    items(MapLayers.GROUPS.take(4)) { g ->
+                    items(MapLayers.GROUPS) { g ->
                         val on = g.id !in mapOff
                         FilterChip(
                             selected = on,
@@ -996,8 +1003,8 @@ private fun App(
                 saved = saved,
                 mode = mode,
                 nav = if (navigating) nav else null,
-                onFromHere = { fromName = "Mein Standort"; routeFrom = null; askLocation { locateStart() } },
-                onFromSaved = { sp -> fromName = sp.name; routeFrom = Pt(sp.lat, sp.lon) },
+                onFromHere = { fromName = "Mein Standort"; routeFrom = null; fromIsStop = false; askLocation { locateStart() } },
+                onFromSaved = { sp -> fromName = sp.name; routeFrom = Pt(sp.lat, sp.lon); fromIsStop = false },
                 onMode = { mode = it },
                 timeLabel = timeLabel(transitAt, arriveBy),
                 onTime = { pickTime = true },
@@ -1024,16 +1031,19 @@ private fun App(
                     city = city,
                     saved = saved,
                     offerHere = which == "from",
+                    stationsAround = pendingFrom?.second
+                        ?: routeFrom?.takeIf { which == "to" && fromIsStop }
+                        ?: (if (mode == Mode.TRANSIT || routeTo?.kind == "stop") (routeFrom ?: routeTo?.let { Pt(it.lat, it.lon) } ?: Pt(city.lat, city.lon)) else null),
                     onHere = {
                         picking = null
-                        fromName = "Mein Standort"; routeFrom = null; askLocation { locateStart() }
+                        fromName = "Mein Standort"; routeFrom = null; fromIsStop = false; askLocation { locateStart() }
                     },
                     onPick = { p ->
                         picking = null
                         when {
-                            which == "from" -> { fromName = p.title; routeFrom = Pt(p.lat, p.lon) }
+                            which == "from" -> { fromName = p.title; routeFrom = Pt(p.lat, p.lon); fromIsStop = p.kind == "stop" }
                             routeTo == null -> startRoute(p)
-                            else -> routeTo = p
+                            else -> { routeTo = p; if (fromIsStop && p.kind == "stop") mode = Mode.TRANSIT }
                         }
                     },
                 )
@@ -1119,6 +1129,11 @@ private fun App(
                         Spacer(Modifier.height(4.dp))
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { startRoute(p) }) { Text("Route") }
+                            if (p.kind == "poi" || p.kind == "locality") {
+                                OutlinedButton(onClick = {
+                                    openInBrowser(context, listOfNotNull(p.name, p.street, p.city ?: city.name.takeIf { p.kind == "poi" }))
+                                }) { Text("Im Browser") }
+                            }
                             if (p.kind != "saved" && saved.none { Search.metres(it.lat, it.lon, p.lat, p.lon) < 5 }) {
                                 OutlinedButton(onClick = {
                                     namingNew = true
@@ -1683,6 +1698,8 @@ private fun PlacePicker(
     offerHere: Boolean,
     onHere: () -> Unit,
     onPick: (Place) -> Unit,
+    /** Set for a route from a stop or by bus and train: stops come first, around this point. */
+    stationsAround: Pt? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var field by remember { mutableStateOf(TextFieldValue("")) }
@@ -1694,7 +1711,10 @@ private fun PlacePicker(
         if (q.isBlank()) { found = emptyList(); return@LaunchedEffect }
         delay(250)
         found = withContext(Dispatchers.IO) {
-            runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0) }.getOrDefault(emptyList())
+            val places = runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0) }.getOrDefault(emptyList())
+            val at = stationsAround ?: return@withContext places
+            val stops = runCatching { Search.stops(context, q, at.lat, at.lon) }.getOrDefault(emptyList())
+            stops + places
         }
     }
     Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1702,7 +1722,7 @@ private fun PlacePicker(
         OutlinedTextField(
             value = field,
             onValueChange = { field = it },
-            label = { Text("Adresse oder Ort in ${city.name}") },
+            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse oder Ort in ${city.name}") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
@@ -1734,6 +1754,17 @@ private fun PlacePicker(
             }
         }
     }
+}
+
+/**
+ * Looks a place up in the phone's browser (a web search for its name, street
+ * and town), only when the button is pressed: nothing is sent otherwise.
+ */
+private fun openInBrowser(context: android.content.Context, words: List<String>) {
+    val q = java.net.URLEncoder.encode(words.filter { it.isNotBlank() }.joinToString(" "), "UTF-8")
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://duckduckgo.com/?q=$q"))
+    runCatching { context.startActivity(intent) }
+        .onFailure { Toast.makeText(context, "Kein Browser gefunden.", Toast.LENGTH_SHORT).show() }
 }
 
 /** A tapped stop: its name, lines, route buttons and the next departures (online). */
