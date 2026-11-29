@@ -27,6 +27,8 @@ app is shared beyond testing it gets a private key.
   supermarkets, …) and walking, bike and car routing run on the phone.
 - **Public transport online, on demand:** only the trip or stop you ask
   for, through the free [Transitous](https://transitous.org/) API (MOTIS).
+- **Web only on a tap:** "Im Browser" on a place opens a web search for
+  it (DuckDuckGo) in your browser; the app itself sends nothing.
 - **Location only when asked:** the app locates you once when you plan a
   route or look nearby; always-on location is a setting, off by default.
 - **Fast and light:** the map is a local file and opens at the last view;
