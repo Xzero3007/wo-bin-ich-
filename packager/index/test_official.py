@@ -59,5 +59,37 @@ class Merging(unittest.TestCase):
         self.assertEqual(len(rows), 1)
 
 
+class HkDe(unittest.TestCase):
+    def read(self, text, wanted=None):
+        import tempfile
+        import zipfile
+        with tempfile.NamedTemporaryFile(suffix=".zip") as f:
+            with zipfile.ZipFile(f.name, "w") as z:
+                z.writestr("info.txt", "x")
+                z.writestr("adressen.txt", text)
+            return list(official.read_hk_de(f.name, wanted or {}))
+
+    def test_with_header(self):
+        rows = self.read(
+            "nba;oid;qua;landschl;land;regbezschl;regbez;kreisschl;kreis;gmdschl;gmd;ottschl;ott;"
+            "strschl;str;hnr;adz;zone;ostwert;nordwert;postplz;postonm;postonmzus;postott\n"
+            "N;DESN1;A;14;Sachsen;5;C;11;C;000;Stadt Chemnitz;0010;Z;01570;Straße der Nationen;112;a;"
+            "33;354330.303;5634651.954;09111;Chemnitz;Sachs;Zentrum\n")
+        self.assertEqual(rows[0]["number"], "112a")
+        self.assertEqual(rows[0]["postcode"], "09111")
+        self.assertEqual(rows[0]["city"], "Chemnitz")
+        self.assertAlmostEqual(rows[0]["lat"], 50.8452, places=3)
+
+    def test_without_header(self):
+        # Berlin: no header, no postcode (field 13 is the street key, not one).
+        rows = self.read(
+            ";DEBE1;A;11;Berlin;0;;00;;002;Friedrichshain-Kreuzberg;0201;Friedrichshain;10633;"
+            "Pauline-Staegemann-Straße;6;;33;392931.938;5820647.869;;;;;;2026-10-01\n",
+            {"city": "Berlin"})
+        self.assertEqual(rows[0]["postcode"], None)
+        self.assertEqual(rows[0]["city"], "Berlin")
+        self.assertEqual(rows[0]["street"], "Pauline-Staegemann-Straße")
+
+
 if __name__ == "__main__":
     unittest.main()

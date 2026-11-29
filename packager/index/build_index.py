@@ -229,7 +229,8 @@ def build(source, target, region):
             ("region", region),
             ("built", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
             ("cell", str(CELL)),
-            ("attribution", "; ".join(s["attribution"] for s in used)),
+            ("attribution", "; ".join(s["attribution"].replace("{year}", time.strftime("%Y"))
+                                      for s in used)),
             ("sources", json.dumps([{k: s[k] for k in ("name", "by", "licence", "licence_url", "url")}
                                     for s in used], ensure_ascii=False)),
         ],

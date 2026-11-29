@@ -19,14 +19,20 @@
     "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf",
     "addresses": [
       {
-        "source": "berlin-hk"
+        "source": "berlin-hk",
+        "city": "Berlin"
       }
     ]
   },
   "baden-wuerttemberg": {
     "name": "Baden-Württemberg",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "bw-hk"
+      }
+    ]
   },
   "bayern": {
     "name": "Bayern",
@@ -76,7 +82,12 @@
   "rheinland-pfalz": {
     "name": "Rheinland-Pfalz",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "rlp-hk"
+      }
+    ]
   },
   "saarland": {
     "name": "Saarland",
@@ -86,7 +97,12 @@
   "sachsen": {
     "name": "Sachsen",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "sachsen-hk"
+      }
+    ]
   },
   "sachsen-anhalt": {
     "name": "Sachsen-Anhalt",
@@ -112,7 +128,17 @@
         "source": "nrw-gebref"
       },
       {
-        "source": "berlin-hk"
+        "source": "berlin-hk",
+        "city": "Berlin"
+      },
+      {
+        "source": "sachsen-hk"
+      },
+      {
+        "source": "rlp-hk"
+      },
+      {
+        "source": "bw-hk"
       }
     ]
   }

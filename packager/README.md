@@ -102,7 +102,9 @@ region names its lists in `regions.json`:
 "addresses": [{"source": "nrw-gebref", "regbez": "3"}]
 ```
 
-Filters for `nrw-gebref`: `regbez` (1 Düsseldorf, 3 Köln, 5 Münster,
+The other states' lists use the common HK-DE text format (`"format":
+"hk-de"` in `sources.json`); a region can fix the town name with
+`"city"`, as Berlin does. Filters for `nrw-gebref`: `regbez` (1 Düsseldorf, 3 Köln, 5 Münster,
 7 Detmold, 9 Arnsberg), `kreis` (regbez + Kreis, e.g. `315` Köln) or
 `gemeinde` (e.g. `315000`); none means all of NRW.
 
@@ -115,14 +117,14 @@ states to publish addresses openly. As checked in November 2026:
 | --- | --- | --- |
 | Nordrhein-Westfalen | yes, Gebäudereferenzen, dl-de/zero-2.0 | yes (`nrw-gebref`) |
 | Köln (city) | yes, Adressen Köln with postcodes, dl-de/zero-2.0 | yes (`koeln-adressen`) |
-| Baden-Württemberg | yes (without the post's data) | next |
-| Berlin | yes (download) | next, for the Berlin region |
+| Baden-Württemberg | yes, LGL, dl-de/by-2.0 (no postcodes) | yes (`bw-hk`, region `baden-wuerttemberg`) |
+| Berlin | yes, dl-de/zero-2.0 (no postcodes) | yes (`berlin-hk`, region `berlin`) |
 | Brandenburg | yes (download) | next |
-| Hessen | yes, Downloadcenter, ETRS89/UTM32 | next |
-| Rheinland-Pfalz | yes, Geoshop download | next |
-| Sachsen | yes, CSV for the whole state | next |
+| Hessen | only through the gds.hessen.de shop (cart), no direct link | no |
+| Rheinland-Pfalz | yes, LVermGeo, dl-de/by-2.0 | yes (`rlp-hk`, region `rheinland-pfalz`) |
+| Sachsen | yes, GeoSN, dl-de/by-2.0, with postcodes | yes (`sachsen-hk`, region `sachsen`) |
 | Sachsen-Anhalt | listed as open data, text file | to check |
-| Schleswig-Holstein | yes, OpenGBD (without postcodes) | next |
+| Schleswig-Holstein | only a WFS (GML, CC BY 4.0), no file download | no |
 | Thüringen | ASCII download listed, licence not stated | to check |
 | Bayern | download free under the fee list, licence to check | to check |
 | Bremen | open data since June 2024 | to check |

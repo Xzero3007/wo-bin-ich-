@@ -164,28 +164,53 @@ def read_nrw_gebref(path, wanted):
                 }
 
 
-def read_berlin_hk(path, wanted):
-    """Berlin's Hauskoordinaten (ZSHH format, EPSG:25833, from gdi.berlin.de):
-    the same columns as NRW's, except that field 13 is the postcode."""
+# The states' common house-coordinate layout (HK-DE, ZSHH): a header line
+# is optional; without one the columns are in this order.
+HK_DE_COLUMNS = ["nba", "oid", "qua", "landschl", "land", "regbezschl", "regbez",
+                 "kreisschl", "kreis", "gmdschl", "gmd", "ottschl", "ott", "strschl",
+                 "str", "hnr", "adz", "zone", "ostwert", "nordwert", "postplz",
+                 "postonm", "postonmzus", "postott"]
+_GMD_PREFIX = re.compile(r"^(Stadt|Gemeinde|Markt|Flecken|Hansestadt|Kreisstadt|Große Kreisstadt) ")
+
+
+def read_hk_de(path, wanted):
+    """House coordinates in the states' common layout (HK-DE), as Berlin,
+    Sachsen and others publish them: a .txt or .csv in a zip, ';'-separated,
+    UTM zone in its own column. The postcode only where the file has one
+    (postplz); the town from the postal town name, else the municipality
+    ('Stadt Chemnitz' -> 'Chemnitz'). `wanted` may set "city" for a
+    city-state whose municipalities are districts (Berlin)."""
+    city_fixed = wanted.get("city")
     with zipfile.ZipFile(path) as z:
-        name = next(n for n in z.namelist() if n.lower().startswith("adressen") and n.endswith(".txt"))
+        # The address list is the largest text file (beside it: keys, info).
+        name = max((i for i in z.infolist() if i.filename.lower().endswith((".txt", ".csv"))),
+                   key=lambda i: i.file_size).filename
         with z.open(name) as raw:
-            for line in io.TextIOWrapper(raw, encoding="utf-8", newline=""):
+            columns = HK_DE_COLUMNS
+            for line in io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""):
                 f = line.rstrip("\r\n").split(";")
-                if len(f) < 20 or f[0] != "":
+                if f[0] == "nba":
+                    columns = f
                     continue
-                if f[2] not in ("A", "B", "C"):
+                r = dict(zip(columns, f))
+                if r.get("qua") not in ("A", "B", "C") or not r.get("str") or not r.get("hnr"):
                     continue
-                lat, lon = utm_to_latlon(float(f[18]), float(f[19]), int(f[17]))
+                try:
+                    lat, lon = utm_to_latlon(float(r["ostwert"]), float(r["nordwert"]), int(r["zone"]))
+                except (KeyError, ValueError):
+                    continue
+                city = city_fixed or r.get("postonm") or _GMD_PREFIX.sub("", r.get("gmd", ""))
                 yield {
-                    "street": f[14],
-                    "number": f[15] + f[16],
-                    "city": "Berlin",
-                    "postcode": f[13] or None,
+                    "street": r["str"],
+                    "number": r["hnr"] + r.get("adz", ""),
+                    "city": city,
+                    "postcode": r.get("postplz") or None,
                     "lat": lat,
                     "lon": lon,
-                    "key": f[1],
-                    "same": (f[1],),
+                    "key": r["oid"],
+                    # One entry per building: the same address on two buildings is one.
+                    "same": tuple(r.get(k, "") for k in ("landschl", "regbezschl", "kreisschl", "gmdschl",
+                                                         "strschl", "str", "hnr", "adz")),
                 }
 
 
@@ -238,7 +263,7 @@ def read_koeln_adressen(path, wanted):
 
 
 READERS = {"nrw-gebref": read_nrw_gebref, "koeln-adressen": read_koeln_adressen,
-           "berlin-hk": read_berlin_hk}
+           "hk-de": read_hk_de}
 
 
 def read_source(source, path, wanted):

@@ -37,7 +37,40 @@
     "url": "https://gdi.berlin.de/data/adressen_berlin/atom/0.atom",
     "download": "https://gdi.berlin.de/data/adressen_berlin/atom/HKO_EPSG25833.zip",
     "file": "berlin-hk.zip",
-    "format": "berlin-hk",
+    "format": "hk-de",
     "attribution": "Addresses Berlin: Senatsverwaltung für Stadtentwicklung, Bauen und Wohnen Berlin, Datenlizenz Deutschland – Zero – Version 2.0"
+  },
+  "sachsen-hk": {
+    "name": "Hauskoordinaten Sachsen",
+    "by": "Landesamt für Geobasisinformation Sachsen (GeoSN)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://www.geodaten.sachsen.de/downloadbereich-hauskoordinaten-4172.html",
+    "download": "https://geocloud.landesvermessung.sachsen.de/public.php/dav/files/B3HnXbDDgAkw69a/hk_sn_ascii.zip",
+    "file": "sachsen-hk.zip",
+    "format": "hk-de",
+    "attribution": "Addresses Sachsen: Geodaten Sachsen (GeoSN), Datenlizenz Deutschland – Namensnennung – Version 2.0"
+  },
+  "rlp-hk": {
+    "name": "Hauskoordinaten Rheinland-Pfalz",
+    "by": "Vermessungs- und Katasterverwaltung Rheinland-Pfalz (LVermGeoRP)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://geoshop.rlp.de/opendata-hk.html",
+    "download": "https://geobasis-rlp.de/data/hk/current/zip/HAUSKOORDINATEN_RP.zip",
+    "file": "rlp-hk.zip",
+    "format": "hk-de",
+    "attribution": "Addresses Rheinland-Pfalz: ©GeoBasis-DE / LVermGeoRP{year}, dl-de/by-2-0, www.lvermgeo.rlp.de [Daten bearbeitet]"
+  },
+  "bw-hk": {
+    "name": "Hauskoordinaten Baden-Württemberg",
+    "by": "Landesamt für Geoinformation und Landentwicklung Baden-Württemberg (LGL)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://opengeodata.lgl-bw.de/#/(sidenav:product/hk)",
+    "download": "https://opengeodata.lgl-bw.de/data/hk/hk_bw.zip",
+    "file": "bw-hk.zip",
+    "format": "hk-de",
+    "attribution": "Addresses Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0"
   }
 }
