@@ -303,6 +303,7 @@ private fun App(
     // Addresses and streets are searched only around this town.
     var city by remember { mutableStateOf(Prefs.city(context)) }
     var pickCity by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(Prefs.places(context)) }
     val focus = LocalFocusManager.current
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -385,6 +386,24 @@ private fun App(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            if (selected == null && saved.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(saved) { sp ->
+                        AssistChip(
+                            onClick = {
+                                focus.clearFocus()
+                                // Goes there at once: no location is asked for.
+                                val p = Place(-1, "saved", sp.name, null, null, null, null, null, sp.lat, sp.lon, 0.0)
+                                selected = p
+                                onPlaces(emptyList(), p, false)
+                            },
+                            label = { Text(sp.name) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
+                }
             }
 
             if (selected == null) {
@@ -497,6 +516,12 @@ private fun App(
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (p.kind != "saved" && saved.none { Search.metres(it.lat, it.lon, p.lat, p.lon) < 5 }) {
+                                OutlinedButton(onClick = {
+                                    Prefs.addPlace(context, SavedPlace(p.title, p.lat, p.lon))
+                                    saved = Prefs.places(context)
+                                }) { Text("Merken") }
+                            }
                             if (results.size > 1) {
                                 OutlinedButton(onClick = {
                                     selected = null
