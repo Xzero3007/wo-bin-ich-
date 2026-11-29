@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -510,7 +512,7 @@ private fun App(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
                         if (p.subtitle.isNotBlank()) Text(p.subtitle, style = MaterialTheme.typography.bodyMedium)
-                        Text(
+                        if (p.kind != "saved") Text(
                             "${Search.distanceText(p.distance)} von der Kartenmitte bei der Suche",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -700,6 +702,19 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
             Spacer(Modifier.height(8.dp))
             Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
+            val places = remember { mutableStateListOf<SavedPlace>().apply { addAll(Prefs.places(context)) } }
+            if (places.isNotEmpty()) {
+                Text("Meine Orte", style = MaterialTheme.typography.titleMedium)
+                for (sp in places.toList()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(sp.name, Modifier.weight(1f))
+                        TextButton(onClick = {
+                            Prefs.removePlace(context, sp)
+                            places.remove(sp)
+                        }) { Text("Entfernen") }
+                    }
+                }
+            }
             Text(
                 "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
                 style = MaterialTheme.typography.bodySmall,
