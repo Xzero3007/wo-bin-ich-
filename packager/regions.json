@@ -19,7 +19,38 @@
     "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf",
     "addresses": [
       {
-        "source": "berlin-hk"
+        "source": "berlin-hk",
+        "city": "Berlin"
+      }
+    ]
+  },
+  "sachsen": {
+    "name": "Sachsen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "sachsen-hk"
+      }
+    ]
+  },
+  "rlp": {
+    "name": "Rheinland-Pfalz",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "rlp-hk"
+      }
+    ]
+  },
+  "bw": {
+    "name": "Baden-Württemberg",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "bw-hk"
       }
     ]
   }
