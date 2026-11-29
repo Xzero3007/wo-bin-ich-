@@ -28,6 +28,32 @@ object Prefs {
     fun setHash(context: Context, region: String, file: String, hash: String) =
         prefs(context).edit().putString("hash:$region/$file", hash).apply()
 
+    /** The places the user saved: buttons that go there without locating. */
+    fun places(context: Context): List<SavedPlace> {
+        val text = prefs(context).getString("saved_places", "[]") ?: "[]"
+        return runCatching {
+            val arr = org.json.JSONArray(text)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                SavedPlace(o.getString("name"), o.getDouble("lat"), o.getDouble("lon"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writePlaces(context: Context, list: List<SavedPlace>) {
+        val arr = org.json.JSONArray()
+        list.forEach { arr.put(org.json.JSONObject().put("name", it.name).put("lat", it.lat).put("lon", it.lon)) }
+        prefs(context).edit().putString("saved_places", arr.toString()).apply()
+    }
+
+    fun addPlace(context: Context, place: SavedPlace) {
+        val list = places(context).filterNot { Search.metres(it.lat, it.lon, place.lat, place.lon) < 5 }
+        writePlaces(context, list + place)
+    }
+
+    fun removePlace(context: Context, place: SavedPlace) =
+        writePlaces(context, places(context).filterNot { it.name == place.name && it.lat == place.lat && it.lon == place.lon })
+
     /** The town the address search is limited to. Köln at first. */
     fun city(context: Context): City {
         val p = prefs(context)
