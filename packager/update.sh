@@ -2,12 +2,16 @@
 # Build and publish one region with plain Docker (no Compose needed):
 #   ./update.sh koeln
 #   ./update.sh all        (every region in regions.json; Germany takes long)
+#   ./update.sh deutschland index   (only the search index and publishing,
+#                          with the files already downloaded: after a failed
+#                          index step, without building map and routing again)
 # Starts the file server too, if it is not running yet.
 # For Unraid's User Scripts, e.g. monthly: /path/to/packager/update.sh koeln
 set -eu
 cd "$(dirname "$0")"
 [ -f .env ] && set -a && . ./.env && set +a
 REGION="${1:-${REGION:-koeln}}"
+ONLY="${2:-}"
 # "./update.sh all" builds every region in regions.json, one after the other.
 if [ "$REGION" = all ]; then
   for r in $(sed -n 's/^  "\([a-z0-9-]*\)": {$/\1/p' regions.json); do
@@ -35,6 +39,7 @@ run() { docker run --rm -v "$DATA_DIR:/data" -e "REGION=$REGION" "$@"; }
 step "build helper image"
 docker build -q -f index/Dockerfile -t wo-bin-ich-packager .
 
+if [ "$ONLY" != index ]; then
 step "fetch: download the OpenStreetMap extract (only if newer)"
 run wo-bin-ich-packager /app/fetch.py
 
@@ -46,10 +51,17 @@ run "$PLANETILER_IMAGE" \
 
 step "routing: build walking, bike and car routing (several minutes)"
 run -v "$PWD/scripts:/scripts:ro" --entrypoint /bin/sh "$VALHALLA_IMAGE" /scripts/routing.sh
+fi
 
 step "index: addresses and places for search (shows objects read)"
+status=0
 run wo-bin-ich-packager /app/index/build_index.py \
-  "/data/work/$REGION.osm.pbf" "/data/out/$REGION/search.sqlite" "$REGION"
+  "/data/work/$REGION.osm.pbf" "/data/out/$REGION/search.sqlite" "$REGION" || status=$?
+if [ "$status" -ne 0 ]; then
+  [ "$status" -eq 137 ] && echo "== $REGION: index stopped: the server ran out of memory"
+  echo "== $REGION: index failed (exit $status); map and routing are kept: ./update.sh $REGION index"
+  exit 1
+fi
 
 step "publish: hand the files to the file server"
 run wo-bin-ich-packager /app/manifest.py

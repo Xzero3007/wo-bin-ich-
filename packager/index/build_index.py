@@ -18,6 +18,7 @@ Official address files are read from ADDRESS_DIR (default
 /data/work/addresses), as fetch.py stores them.
 """
 
+import gc
 import json
 import math
 import os
@@ -28,6 +29,10 @@ import time
 import osmium
 
 import official
+
+
+def _intern(value):
+    return sys.intern(value) if value else value
 from stops import merge_stops, stop_kind
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,10 +70,12 @@ class Collector:
                 category = self.categories.get(f"{key}={value}")
                 if category:
                     break
-        street = tags.get("addr:street")
+        # Street, postcode and town repeat thousands of times: one copy
+        # each (Germany has tens of millions of rows).
+        street = _intern(tags.get("addr:street"))
         number = tags.get("addr:housenumber")
-        postcode = tags.get("addr:postcode")
-        city = tags.get("addr:city")
+        postcode = _intern(tags.get("addr:postcode"))
+        city = _intern(tags.get("addr:city"))
         if category and name:
             self.rows.append(("poi", name, category, street, number, postcode, city, lat, lon))
         elif street and number:
@@ -184,6 +191,10 @@ def build(source, target, region):
         if seen % 200000 == 0:
             print(f"  {seen:,} objects read, {int(time.monotonic() - started)} s", flush=True)
     print(f"  {seen:,} objects read in {int(time.monotonic() - started)} s, writing index", flush=True)
+    # The node locations osmium kept for the ways take gigabytes for Germany:
+    # let them go before the address lists are merged.
+    obj = processor = None
+    gc.collect()
 
     rows = collector.rows
     for (name, _), (postcode, lat, lon) in collector.streets.items():

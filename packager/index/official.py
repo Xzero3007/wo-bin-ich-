@@ -28,6 +28,7 @@ import math
 import os
 import re
 import struct
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -370,13 +371,14 @@ class Merge:
 
     def __init__(self, rows):
         self.rows = rows
-        # (street key, number key, cell) -> [row index] for address rows.
+        # hash of (street key, number key, cell) -> [row index] for address
+        # rows (hashes: Germany's tens of millions of keys fit in memory).
         self.osm = {}
         # street key -> {spelling: count}, OSM's street names (also from
         # streets themselves, so a street without OSM addresses still gets
         # OpenStreetMap's spelling).
         self.spelling = {}
-        # (street key, cell) -> [(lat, lon, postcode)] of addresses with a postcode.
+        # hash of (street key, cell) -> [row index] of addresses with a postcode.
         self.postcodes = {}
         for i, r in enumerate(rows):
             if r[0] == "street" and r[1]:
@@ -387,17 +389,17 @@ class Merge:
             self._spell(r[3])
             c = cell(r[7], r[8])
             for nk in number_keys(r[4]):
-                self.osm.setdefault((sk, nk, c), []).append(i)
+                self.osm.setdefault(hash((sk, nk, c)), []).append(i)
             if r[5]:
-                self.postcodes.setdefault((sk, c), []).append((r[7], r[8], r[5]))
+                self.postcodes.setdefault(hash((sk, c)), []).append(i)
         self.osm_total = sum(1 for r in rows if r[0] == "address")
         self.osm_rows = len(rows)
         self.matched_osm = set()
         self.stats = {"in_earlier_list": 0, "both": 0, "added": 0, "postcode_from_osm": 0,
                       "postcode_unknown": 0, "city_filled": 0, "postcode_filled": 0}
-        self.seen = set()    # official addresses taken (one per address, not per building)
+        self.seen = set()    # hashes of official addresses taken (one per address, not per building)
         self.towns = {}      # city -> [official, already in OSM]
-        self.missing = {}    # (city, street) -> numbers added
+        self.missing = {}    # (city, street) -> [count added, first 50 numbers]
 
     def _spell(self, name):
         counts = self.spelling.setdefault(street_key(name), {})
@@ -410,20 +412,22 @@ class Merge:
         return expand_street(official)
 
     def postcode_near(self, sk, lat, lon):
-        near = [(metres(lat, lon, a, b), pc) for c in near_cells(lat, lon)
-                for a, b, pc in self.postcodes.get((sk, c), ())]
+        rows = self.rows
+        near = [(metres(lat, lon, rows[i][7], rows[i][8]), rows[i][5]) for c in near_cells(lat, lon)
+                for i in self.postcodes.get(hash((sk, c)), ())]
         near = sorted(n for n in near if n[0] <= POSTCODE_M)[:3]
         codes = {pc for _, pc in near}
         return codes.pop() if len(codes) == 1 else None
 
     def add(self, a):
-        if a["same"] in self.seen:
+        same = hash(a["same"])
+        if same in self.seen:
             return
-        self.seen.add(a["same"])
+        self.seen.add(same)
         sk = street_key(a["street"])
         nk = re.sub(r"\s+", "", a["number"].lower())
         town = self.towns.setdefault(a["city"], [0, 0])
-        for i in (i for c in near_cells(a["lat"], a["lon"]) for i in self.osm.get((sk, nk, c), ())):
+        for i in (i for c in near_cells(a["lat"], a["lon"]) for i in self.osm.get(hash((sk, nk, c)), ())):
             r = self.rows[i]
             # A town OpenStreetMap names otherwise is another address (a
             # street that goes on over a town border).
@@ -451,16 +455,20 @@ class Merge:
         if not postcode:
             postcode = self.postcode_near(sk, a["lat"], a["lon"])
             self.stats["postcode_from_osm" if postcode else "postcode_unknown"] += 1
-        row = ("address", None, None, street, a["number"], postcode, a["city"], a["lat"], a["lon"])
+        row = ("address", None, None, sys.intern(street), a["number"], postcode and sys.intern(postcode),
+               sys.intern(a["city"]), a["lat"], a["lon"])
         # Later lists (a state's after a city's) see this one as known.
         c = cell(a["lat"], a["lon"])
-        self.osm.setdefault((sk, nk, c), []).append(len(self.rows))
+        self.osm.setdefault(hash((sk, nk, c)), []).append(len(self.rows))
         if postcode:
-            self.postcodes.setdefault((sk, c), []).append((a["lat"], a["lon"], postcode))
+            self.postcodes.setdefault(hash((sk, c)), []).append(len(self.rows))
         self.rows.append(row)
         self.stats["added"] += 1
         town[0] += 1
-        self.missing.setdefault((a["city"], street), []).append(a["number"])
+        missing = self.missing.setdefault((a["city"], street), [0, []])
+        missing[0] += 1
+        if len(missing[1]) < 50:
+            missing[1].append(a["number"])
 
     def report(self, sources):
         osm_only = self.osm_total - len(self.matched_osm)
@@ -472,7 +480,7 @@ class Merge:
                           "added": official - inosm,
                           "osm_share": round(inosm / official, 3) if official else None})
         towns.sort(key=lambda t: (-t["added"], t["town"]))
-        streets = sorted(self.missing.items(), key=lambda kv: -len(kv[1]))[:200]
+        streets = sorted(self.missing.items(), key=lambda kv: -kv[1][0])[:200]
         return {
             "sources": sources,
             "osm_addresses": self.osm_total,
@@ -486,8 +494,8 @@ class Merge:
             "osm_postcode_filled": self.stats["postcode_filled"],
             "towns": towns,
             "streets_most_added": [
-                {"town": c, "street": s, "added": len(n), "numbers": sorted(n, key=_num_order)[:50]}
-                for (c, s), n in streets
+                {"town": c, "street": s, "added": count, "numbers": sorted(n, key=_num_order)}
+                for (c, s), (count, n) in streets
             ],
         }
 
