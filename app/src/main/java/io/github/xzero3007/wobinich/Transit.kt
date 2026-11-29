@@ -41,10 +41,15 @@ object Transit {
     private const val BASE = "https://api.transitous.org/api"
     private val clock = DateTimeFormatter.ofPattern("HH:mm")
 
-    fun plan(context: Context, from: Pt, to: Pt): List<Itinerary> {
+    /**
+     * [at] is the wanted departure, or arrival when [arriveBy]; null means now.
+     */
+    fun plan(context: Context, from: Pt, to: Pt, at: java.time.Instant? = null, arriveBy: Boolean = false): List<Itinerary> {
         val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
         val query = "fromPlace=${from.lat},${from.lon}&toPlace=${to.lat},${to.lon}" +
-            "&numItineraries=5&language=de&detailedTransfers=false"
+            "&numItineraries=5&language=de&detailedTransfers=false" +
+            (at?.let { "&time=" + URLEncoder.encode(it.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString(), "UTF-8") } ?: "") +
+            (if (arriveBy) "&arriveBy=true" else "")
         // v6 is the current plan; an older server may only know v5.
         var lastError: String? = null
         for (v in listOf("v6", "v5")) {

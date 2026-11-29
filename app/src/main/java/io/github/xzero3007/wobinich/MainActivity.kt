@@ -420,6 +420,12 @@ private fun App(
     var navigator by remember { mutableStateOf<Navigator?>(null) }
     // Naming a place: a new one before it is saved, or a saved one renamed.
     var naming by remember { mutableStateOf<SavedPlace?>(null) }
+    // Bus and train: a chosen time (null = now) and whether it is the arrival.
+    var transitAt by remember { mutableStateOf<java.time.LocalDateTime?>(null) }
+    var arriveBy by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
+    // Typing a start or destination: "from", "to", or null.
+    var picking by remember { mutableStateOf<String?>(null) }
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -521,7 +527,7 @@ private fun App(
     }
 
     // Works the route out whenever start, destination or the way of travel change.
-    LaunchedEffect(routeTo, routeFrom, mode, state.revision) {
+    LaunchedEffect(routeTo, routeFrom, mode, state.revision, transitAt, arriveBy) {
         val to = routeTo ?: return@LaunchedEffect
         val from = routeFrom ?: return@LaunchedEffect
         val dest = Pt(to.lat, to.lon)
@@ -529,7 +535,7 @@ private fun App(
         routeError = null
         if (mode == Mode.TRANSIT) {
             route = null
-            val found = withContext(Dispatchers.IO) { runCatching { Transit.plan(context, from, dest) } }
+            val found = withContext(Dispatchers.IO) { runCatching { Transit.plan(context, from, dest, transitAt?.atZone(java.time.ZoneId.systemDefault())?.toInstant(), arriveBy && transitAt != null) } }
             found.onSuccess { list ->
                 trips = list
                 trip = if (list.isNotEmpty()) 0 else null
@@ -717,8 +723,45 @@ private fun App(
                 onFromHere = { fromName = "Mein Standort"; routeFrom = null; askLocation { locateStart() } },
                 onFromSaved = { sp -> fromName = sp.name; routeFrom = Pt(sp.lat, sp.lon) },
                 onMode = { mode = it },
+                timeLabel = timeLabel(transitAt, arriveBy),
+                onTime = { pickTime = true },
+                onPickFrom = { picking = "from" },
+                onPickTo = { picking = "to" },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+        }
+
+        if (pickTime) {
+            TimeDialog(
+                initial = transitAt,
+                arrive = arriveBy,
+                onDismiss = { pickTime = false },
+                onNow = { transitAt = null; arriveBy = false; pickTime = false },
+                onDone = { at, arrive -> transitAt = at; arriveBy = arrive; pickTime = false },
+            )
+        }
+
+        picking?.let { which ->
+            ModalBottomSheet(onDismissRequest = { picking = null }) {
+                PlacePicker(
+                    title = if (which == "from") "Start" else "Ziel",
+                    city = city,
+                    saved = saved,
+                    offerHere = which == "from",
+                    onHere = {
+                        picking = null
+                        fromName = "Mein Standort"; routeFrom = null; askLocation { locateStart() }
+                    },
+                    onPick = { p ->
+                        picking = null
+                        when {
+                            which == "from" -> { fromName = p.title; routeFrom = Pt(p.lat, p.lon) }
+                            routeTo == null -> startRoute(p)
+                            else -> routeTo = p
+                        }
+                    },
+                )
+            }
         }
 
         // Bottom: attribution, buttons, the picked place.
@@ -736,6 +779,12 @@ private fun App(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (routeTo == null) {
+                        // A route without searching first: asks for the destination.
+                        FloatingActionButton(onClick = { picking = "to" }) {
+                            Text("Route", fontWeight = FontWeight.Bold)
+                        }
+                    }
                     FloatingActionButton(onClick = { showPackages = true }) {
                         Icon(Icons.Filled.Settings, contentDescription = "Pakete")
                     }
@@ -1085,6 +1134,10 @@ private fun RouteTop(
     onFromHere: () -> Unit,
     onFromSaved: (SavedPlace) -> Unit,
     onMode: (Mode) -> Unit,
+    timeLabel: String,
+    onTime: () -> Unit,
+    onPickFrom: () -> Unit,
+    onPickTo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1103,8 +1156,19 @@ private fun RouteTop(
         } else {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Von: $fromName", style = MaterialTheme.typography.bodyMedium)
-                Text("Nach: ${to.title}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Tap either line to type another start or destination.
+                Text(
+                    "Von: $fromName ✎",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onPickFrom).padding(vertical = 6.dp),
+                )
+                Text(
+                    "Nach: ${to.title} ✎",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onPickTo).padding(vertical = 6.dp),
+                )
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1134,6 +1198,13 @@ private fun RouteTop(
                     colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
             }
+        }
+        if (mode == Mode.TRANSIT) {
+            AssistChip(
+                onClick = onTime,
+                label = { Text("$timeLabel ▾") },
+                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
         }
         }
     }
@@ -1242,4 +1313,133 @@ private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, on
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
+}
+
+/** "Abfahrt jetzt", "Abfahrt heute 17:30", "Ankunft morgen 08:00", "Abfahrt Mo., 1.12. 09:15". */
+private fun timeLabel(at: java.time.LocalDateTime?, arrive: Boolean): String {
+    if (at == null) return "Abfahrt jetzt"
+    val what = if (arrive) "Ankunft" else "Abfahrt"
+    val today = java.time.LocalDate.now()
+    val day = when (at.toLocalDate()) {
+        today -> "heute"
+        today.plusDays(1) -> "morgen"
+        else -> at.format(java.time.format.DateTimeFormatter.ofPattern("EE, d.M.", java.util.Locale.GERMANY))
+    }
+    return "$what $day ${at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}"
+}
+
+/** Departure or arrival time for bus and train: a day (today and the next six) and a time. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimeDialog(
+    initial: java.time.LocalDateTime?,
+    arrive: Boolean,
+    onDismiss: () -> Unit,
+    onNow: () -> Unit,
+    onDone: (java.time.LocalDateTime, Boolean) -> Unit,
+) {
+    val start = initial ?: java.time.LocalDateTime.now()
+    val clock = androidx.compose.material3.rememberTimePickerState(start.hour, start.minute, is24Hour = true)
+    var day by remember { mutableStateOf(start.toLocalDate()) }
+    var arriving by remember { mutableStateOf(arrive) }
+    val today = java.time.LocalDate.now()
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Wann?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !arriving, onClick = { arriving = false }, label = { Text("Abfahrt") })
+                    FilterChip(selected = arriving, onClick = { arriving = true }, label = { Text("Ankunft") })
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(7) { i ->
+                        val d = today.plusDays(i.toLong())
+                        val label = when (i) {
+                            0 -> "Heute"
+                            1 -> "Morgen"
+                            else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EE d.M.", java.util.Locale.GERMANY))
+                        }
+                        FilterChip(selected = day == d, onClick = { day = d }, label = { Text(label) })
+                    }
+                }
+                androidx.compose.material3.TimeInput(state = clock)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDone(day.atTime(clock.hour, clock.minute), arriving) }) { Text("Suchen") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onNow) { Text("Jetzt") }
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
+            }
+        },
+    )
+}
+
+/**
+ * Start or destination typed in the route view: saved places at once, then
+ * addresses, streets and places of the chosen town as you type. A street
+ * fills the field so a house number can follow.
+ */
+@Composable
+private fun PlacePicker(
+    title: String,
+    city: City,
+    saved: List<SavedPlace>,
+    offerHere: Boolean,
+    onHere: () -> Unit,
+    onPick: (Place) -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    var found by remember { mutableStateOf<List<Place>>(emptyList()) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(field.text) {
+        val q = field.text
+        if (q.isBlank()) { found = emptyList(); return@LaunchedEffect }
+        delay(250)
+        found = withContext(Dispatchers.IO) {
+            runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0) }.getOrDefault(emptyList())
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = field,
+            onValueChange = { field = it },
+            label = { Text("Adresse oder Ort in ${city.name}") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        )
+        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+            if (field.text.isBlank()) {
+                if (offerHere) item {
+                    Text(
+                        "Mein Standort",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onHere).padding(vertical = 12.dp),
+                    )
+                }
+                items(saved) { sp ->
+                    Text(
+                        sp.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            onPick(Place(-1, "saved", sp.name, null, null, null, null, null, sp.lat, sp.lon, 0.0))
+                        }.padding(vertical = 12.dp),
+                    )
+                }
+            } else {
+                items(found, key = { it.id }) { p ->
+                    val complete: (() -> Unit)? = if (p.kind == "street") {
+                        { val t = p.title + " "; field = TextFieldValue(t, TextRange(t.length)) }
+                    } else null
+                    PlaceRow(p, onClick = { onPick(p) }, onComplete = complete)
+                }
+            }
+        }
+    }
 }
