@@ -55,7 +55,7 @@ object MapLayers {
 
     /** Stops in the box, transfer points joined (same name within about 250 m). Empty for older packages. */
     fun stops(context: Context, south: Double, west: Double, north: Double, east: Double, kinds: Set<String>, limit: Int = 1500): List<Stop> {
-        val db = Search.db(context) ?: return emptyList()
+        val db = Search.dbAt(context, (south + north) / 2, (west + east) / 2) ?: return emptyList()
         if (kinds.isEmpty()) return emptyList()
         val wanted = kinds + "train" // main stations always show
         val sql = "SELECT name, kind, lines, lat, lon FROM stop WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? " +
@@ -92,22 +92,25 @@ object MapLayers {
     }
 
     /** Places of the switched-on groups in the box (a few km at most). */
-    fun places(context: Context, south: Double, west: Double, north: Double, east: Double, groups: Set<String>, limit: Int = 600): List<Place> {
-        val db = Search.db(context) ?: return emptyList()
-        val cats = GROUPS.filter { it.id in groups }.flatMap { it.categories }
-        if (cats.isEmpty()) return emptyList()
+    fun places(context: Context, south: Double, west: Double, north: Double, east: Double, groups: Set<String>, limit: Int = 250): List<Place> {
+        val db = Search.dbAt(context, (south + north) / 2, (west + east) / 2) ?: return emptyList()
+        val chosen = GROUPS.filter { it.id in groups }
+        if (chosen.isEmpty()) return emptyList()
         val cells = ArrayList<Long>()
         val cell = 100
         for (y in floor(south * cell).toLong()..floor(north * cell).toLong()) {
             for (x in floor(west * cell).toLong()..floor(east * cell).toLong()) cells += y * 100000 + x
         }
-        if (cells.size > 400) return emptyList()
-        val sql = "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
-            "WHERE cell IN (${cells.joinToString(",")}) AND kind = 'poi' AND category IN (${cats.joinToString(",") { "?" }}) LIMIT $limit"
+        if (cells.size > 900) return emptyList()
         val midLat = (south + north) / 2
         val midLon = (west + east) / 2
-        return runCatching { db.rawQuery(sql, cats.toTypedArray()).use { Search.read(it, midLat, midLon) } }.getOrDefault(emptyList())
-            .filter { it.lat in south..north && it.lon in west..east }
+        // Each group asked on its own: one shared limit was filled by restaurants
+        // alone, so Sport and Kultur never showed in a city.
+        return chosen.flatMap { g ->
+            val sql = "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
+                "WHERE cell IN (${cells.joinToString(",")}) AND kind = 'poi' AND category IN (${g.categories.joinToString(",") { "?" }}) LIMIT $limit"
+            runCatching { db.rawQuery(sql, g.categories.toTypedArray()).use { Search.read(it, midLat, midLon) } }.getOrDefault(emptyList())
+        }.filter { it.lat in south..north && it.lon in west..east }
     }
 
     // --- Pictures: drawn once per look, then kept by the map style. ---

@@ -92,4 +92,22 @@ class RoutingTest {
         assertEquals(3, joined[1].rank)
         assertEquals("stop:sbahn+ubahn", joined[0].badge)
     }
+
+    @Test
+    fun readsTheMapBoundsFromAPmtilesHeader() {
+        val head = ByteArray(127)
+        "PMTiles".toByteArray().copyInto(head)
+        head[7] = 3
+        val b = java.nio.ByteBuffer.wrap(head).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.putInt(102, 61_000_000) // west 6.1
+        b.putInt(106, 506_000_000) // south 50.6
+        b.putInt(110, 75_000_000) // east 7.5
+        b.putInt(114, 513_000_000) // north 51.3
+        val r = Regions.parseHeader("koeln", head)!!
+        assertEquals(50.6, r.south, 1e-9)
+        assertEquals(7.5, r.east, 1e-9)
+        assertTrue(r.contains(50.94, 6.96))
+        assertTrue(!r.contains(52.52, 13.40))
+        assertEquals(null, Regions.parseHeader("x", ByteArray(127)))
+    }
 }

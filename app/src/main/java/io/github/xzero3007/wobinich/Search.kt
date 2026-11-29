@@ -109,28 +109,65 @@ object Search {
         else -> "Ort"
     }
 
-    private var openPath: String? = null
-    private var db: SQLiteDatabase? = null
+    /** Open search files by region, each with the file version it was opened at. */
+    private val open = HashMap<String, Pair<String, SQLiteDatabase?>>()
 
     fun file(context: Context, region: String): File? =
         File(Packages.dir(context, region), "search.sqlite").takeIf { it.isFile && it.length() > 0 }
 
+    /** The search file of the region the map shows now. */
+    internal fun db(context: Context): SQLiteDatabase? = dbFor(context, Prefs.region(context))
+
+    /** The search file of the region holding this point (or the shown one). */
+    internal fun dbAt(context: Context, lat: Double, lon: Double): SQLiteDatabase? =
+        dbFor(context, Regions.at(context, lat, lon) ?: Prefs.region(context))
+
     @Synchronized
-    internal fun db(context: Context): SQLiteDatabase? {
-        val file = file(context, Prefs.region(context)) ?: return null
+    internal fun dbFor(context: Context, region: String): SQLiteDatabase? {
+        val file = file(context, region) ?: return null
         val path = file.absolutePath
         val stamp = "$path:${file.lastModified()}"
-        if (stamp != openPath) {
-            db?.close()
-            db = runCatching {
-                SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
-            }.getOrNull()
-            openPath = stamp
-        }
+        open[region]?.takeIf { it.first == stamp }?.let { return it.second }
+        open[region]?.second?.close()
+        val db = runCatching {
+            SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+        }.getOrNull()
+        open[region] = stamp to db
         return db
     }
 
-    fun available(context: Context) = file(context, Prefs.region(context)) != null
+    /** Every region on the phone with a search file. */
+    private fun allRegions(context: Context): List<String> {
+        val root = File(context.getExternalFilesDir(null) ?: context.filesDir, "regions")
+        return root.listFiles()?.filter { File(it, "search.sqlite").isFile }?.map { it.name } ?: emptyList()
+    }
+
+    fun available(context: Context) = file(context, Prefs.region(context)) != null || allRegions(context).isNotEmpty()
+
+    /** The nearest city or town to a point, from the region holding it. */
+    fun nearestTown(context: Context, lat: Double, lon: Double): City? {
+        val db = dbAt(context, lat, lon) ?: return null
+        val d = 0.3
+        return runCatching {
+            db.rawQuery(
+                "SELECT name, lat, lon FROM place WHERE kind = 'locality' AND category IN ('city', 'town') " +
+                    "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                arrayOf((lat - d).toString(), (lat + d).toString(), (lon - d * 1.6).toString(), (lon + d * 1.6).toString()),
+            ).use { c ->
+                val out = ArrayList<City>()
+                while (c.moveToNext()) out += City(c.getString(0), c.getDouble(1), c.getDouble(2))
+                out.minByOrNull { metres(lat, lon, it.lat, it.lon) }
+            }
+        }.getOrNull()
+    }
+
+    /** True when the shown region's search file has transit stops (built after they were added). */
+    fun hasStops(context: Context): Boolean {
+        val db = db(context) ?: return false
+        return runCatching {
+            db.rawQuery("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'stop'", null).use { it.moveToFirst() && it.getInt(0) > 0 }
+        }.getOrDefault(false)
+    }
 
     /** Words as FTS prefix terms; "strasse" also finds "Straße". */
     private fun terms(query: String): List<String> =
@@ -142,7 +179,27 @@ object Search {
     /** Text search, nearest to (lat, lon) first. With [radius] (metres) only places inside that box around (lat, lon). */
     @Synchronized
     fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40): List<Place> {
-        val db = db(context) ?: return emptyList()
+        val here = Regions.at(context, lat, lon) ?: Prefs.region(context)
+        val local = dbFor(context, here)?.let { findIn(it, query, lat, lon, radius, limit) } ?: emptyList()
+        // Towns of the other regions on the phone, so "Berlin" is found from Köln.
+        val words = terms(query)
+        if (words.isEmpty() || words.any { it.first().isDigit() }) return local
+        val towns = allRegions(context).filter { it != here }.flatMap { r ->
+            val db = dbFor(context, r) ?: return@flatMap emptyList()
+            runCatching {
+                db.rawQuery(
+                    "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
+                        "WHERE kind = 'locality' AND category IN ('city', 'town') AND " +
+                        words.joinToString(" AND ") { "lower(name) LIKE ?" } + " ORDER BY (category = 'city') DESC LIMIT 5",
+                    words.map { "$it%" }.toTypedArray(),
+                ).use { read(it, lat, lon) }
+            }.getOrDefault(emptyList())
+        }.map { it.copy(id = -1000 - it.id) } // ids of another file must not clash
+        val known = local.filter { it.kind == "locality" }
+        return local + towns.filter { t -> known.none { it.name == t.name && metres(it.lat, it.lon, t.lat, t.lon) < 5000 } }
+    }
+
+    private fun findIn(db: SQLiteDatabase, query: String, lat: Double, lon: Double, radius: Double?, limit: Int): List<Place> {
         val words = terms(query)
         if (words.isEmpty() || words.joinToString("").length < 2) return emptyList()
         val hasNumber = words.any { it.first().isDigit() }
@@ -201,22 +258,31 @@ object Search {
     /** Places (cities, towns, villages) whose name contains [filter], biggest first. */
     @Synchronized
     fun cities(context: Context, filter: String, limit: Int = 60): List<City> {
-        val db = db(context) ?: return emptyList()
-        return db.rawQuery(
-            "SELECT name, lat, lon FROM place WHERE kind = 'locality' AND category IN ('city', 'town', 'village') " +
-                "AND lower(name) LIKE ? ORDER BY (category = 'city') DESC, name LIMIT ?",
-            arrayOf("%${filter.trim().lowercase()}%", limit.toString()),
-        ).use { c ->
-            val out = ArrayList<City>()
-            while (c.moveToNext()) out += City(c.getString(0), c.getDouble(1), c.getDouble(2))
-            out
+        // From every region on the phone, so Berlin can be picked while Köln shows.
+        val all = ArrayList<Pair<City, Boolean>>()
+        for (r in allRegions(context)) {
+            val db = dbFor(context, r) ?: continue
+            runCatching {
+                db.rawQuery(
+                    "SELECT name, lat, lon, category = 'city' FROM place WHERE kind = 'locality' AND category IN ('city', 'town', 'village') " +
+                        "AND lower(name) LIKE ? ORDER BY (category = 'city') DESC, name LIMIT ?",
+                    arrayOf("%${filter.trim().lowercase()}%", limit.toString()),
+                ).use { c ->
+                    while (c.moveToNext()) all += City(c.getString(0), c.getDouble(1), c.getDouble(2)) to (c.getInt(3) == 1)
+                }
+            }
         }
+        val out = ArrayList<City>()
+        for ((c, _) in all.sortedWith(compareByDescending<Pair<City, Boolean>> { it.second }.thenBy { it.first.name })) {
+            if (out.none { it.name == c.name && metres(it.lat, it.lon, c.lat, c.lon) < 5000 }) out += c
+        }
+        return out.take(limit)
     }
 
     /** Places of these categories within about [radius] metres, nearest first. */
     @Synchronized
     fun nearby(context: Context, ids: List<String>, lat: Double, lon: Double, radius: Double = 1500.0, limit: Int = 60): List<Place> {
-        val db = db(context) ?: return emptyList()
+        val db = dbAt(context, lat, lon) ?: return emptyList()
         val dLat = radius / 111_000.0
         val dLon = radius / (111_000.0 * cos(lat * PI / 180))
         val cells = mutableListOf<Long>()
@@ -238,8 +304,8 @@ object Search {
     }
 
     /** One place by its row id (a symbol tapped on the map). */
-    fun byId(context: Context, id: Long): Place? {
-        val db = db(context) ?: return null
+    fun byId(context: Context, id: Long, lat: Double, lon: Double): Place? {
+        val db = dbAt(context, lat, lon) ?: return null
         return runCatching {
             db.rawQuery(
                 "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place WHERE id = ?",

@@ -16,15 +16,18 @@ Sources: the region's OpenStreetMap extract from
 [Geofabrik](https://download.geofabrik.de/) and, where a state or city
 publishes them openly, its official address lists (`sources.json`); each is
 downloaded again only when it changed. Regions are listed in
-`regions.json` (Köln, Berlin, Sachsen, Rheinland-Pfalz, Baden-Württemberg), with the address lists that cover them.
+`regions.json` (Köln, Berlin, every state and all of Germany), with the
+address lists that cover them.
 
 Each region has a `level`: `city`, `region`, `state` or `country`. The app
 lists its packages grouped by it (cities first, all of Germany last), and a
 package that is not shown can be deleted from the phone after a larger one
-is loaded. A state or Germany is one more entry, for example:
+is loaded. The app switches between the packages on the phone by itself:
+it shows the smallest one holding the map's middle. A state entry looks
+like this:
 
 ```json
-"nrw": {
+"nordrhein-westfalen": {
   "name": "Nordrhein-Westfalen",
   "level": "state",
   "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen-latest.osm.pbf",
@@ -43,6 +46,8 @@ Needs only Docker (on Unraid: built in, no Compose plugin needed).
 cp .env.example .env        # optional: DATA_DIR, PORT
 ./update.sh koeln           # build and publish Köln, starts the file server
 ./update.sh berlin          # build and publish Berlin
+./update.sh nordrhein-westfalen   # a whole state (the names are the keys in regions.json)
+./update.sh all             # every region, one after the other
 ```
 
 The file server (container `wo-bin-ich-serve`, nginx) answers on
@@ -112,11 +117,11 @@ states to publish addresses openly. As checked in November 2026:
 | --- | --- | --- |
 | Nordrhein-Westfalen | yes, Gebäudereferenzen, dl-de/zero-2.0 | yes (`nrw-gebref`) |
 | Köln (city) | yes, Adressen Köln with postcodes, dl-de/zero-2.0 | yes (`koeln-adressen`) |
-| Baden-Württemberg | yes, LGL, dl-de/by-2.0 (no postcodes) | yes (`bw-hk`, region `bw`) |
+| Baden-Württemberg | yes, LGL, dl-de/by-2.0 (no postcodes) | yes (`bw-hk`, region `baden-wuerttemberg`) |
 | Berlin | yes, dl-de/zero-2.0 (no postcodes) | yes (`berlin-hk`, region `berlin`) |
 | Brandenburg | yes (download) | next |
 | Hessen | only through the gds.hessen.de shop (cart), no direct link | no |
-| Rheinland-Pfalz | yes, LVermGeo, dl-de/by-2.0 | yes (`rlp-hk`, region `rlp`) |
+| Rheinland-Pfalz | yes, LVermGeo, dl-de/by-2.0 | yes (`rlp-hk`, region `rheinland-pfalz`) |
 | Sachsen | yes, GeoSN, dl-de/by-2.0, with postcodes | yes (`sachsen-hk`, region `sachsen`) |
 | Sachsen-Anhalt | listed as open data, text file | to check |
 | Schleswig-Holstein | only a WFS (GML, CC BY 4.0), no file download | no |

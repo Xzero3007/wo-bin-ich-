@@ -1,12 +1,20 @@
 #!/bin/sh
 # Build and publish one region with plain Docker (no Compose needed):
 #   ./update.sh koeln
+#   ./update.sh all        (every region in regions.json; Germany takes long)
 # Starts the file server too, if it is not running yet.
 # For Unraid's User Scripts, e.g. monthly: /path/to/packager/update.sh koeln
 set -eu
 cd "$(dirname "$0")"
 [ -f .env ] && set -a && . ./.env && set +a
 REGION="${1:-${REGION:-koeln}}"
+# "./update.sh all" builds every region in regions.json, one after the other.
+if [ "$REGION" = all ]; then
+  for r in $(sed -n 's/^  "\([a-z0-9-]*\)": {$/\1/p' regions.json); do
+    "$0" "$r" || echo "== $r failed, going on with the next"
+  done
+  exit 0
+fi
 DATA_DIR="${DATA_DIR:-/mnt/user/appdata/wo-bin-ich}"
 PORT="${PORT:-8095}"
 VALHALLA_IMAGE="${VALHALLA_IMAGE:-ghcr.io/valhalla/valhalla:latest}"
