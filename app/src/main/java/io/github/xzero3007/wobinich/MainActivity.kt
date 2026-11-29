@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -303,6 +305,7 @@ private fun App(
     // Addresses and streets are searched only around this town.
     var city by remember { mutableStateOf(Prefs.city(context)) }
     var pickCity by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(Prefs.places(context)) }
     val focus = LocalFocusManager.current
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -385,6 +388,24 @@ private fun App(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            if (selected == null && saved.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(saved) { sp ->
+                        AssistChip(
+                            onClick = {
+                                focus.clearFocus()
+                                // Goes there at once: no location is asked for.
+                                val p = Place(-1, "saved", sp.name, null, null, null, null, null, sp.lat, sp.lon, 0.0)
+                                selected = p
+                                onPlaces(emptyList(), p, false)
+                            },
+                            label = { Text(sp.name) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
+                }
             }
 
             if (selected == null) {
@@ -491,12 +512,18 @@ private fun App(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
                         if (p.subtitle.isNotBlank()) Text(p.subtitle, style = MaterialTheme.typography.bodyMedium)
-                        Text(
+                        if (p.kind != "saved") Text(
                             "${Search.distanceText(p.distance)} von der Kartenmitte bei der Suche",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (p.kind != "saved" && saved.none { Search.metres(it.lat, it.lon, p.lat, p.lon) < 5 }) {
+                                OutlinedButton(onClick = {
+                                    Prefs.addPlace(context, SavedPlace(p.title, p.lat, p.lon))
+                                    saved = Prefs.places(context)
+                                }) { Text("Merken") }
+                            }
                             if (results.size > 1) {
                                 OutlinedButton(onClick = {
                                     selected = null
@@ -675,6 +702,19 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
             Spacer(Modifier.height(8.dp))
             Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
+            val places = remember { mutableStateListOf<SavedPlace>().apply { addAll(Prefs.places(context)) } }
+            if (places.isNotEmpty()) {
+                Text("Meine Orte", style = MaterialTheme.typography.titleMedium)
+                for (sp in places.toList()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(sp.name, Modifier.weight(1f))
+                        TextButton(onClick = {
+                            Prefs.removePlace(context, sp)
+                            places.remove(sp)
+                        }) { Text("Entfernen") }
+                    }
+                }
+            }
             Text(
                 "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
                 style = MaterialTheme.typography.bodySmall,

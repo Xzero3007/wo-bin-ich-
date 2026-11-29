@@ -48,6 +48,9 @@ data class Place(
         }
 }
 
+/** A place the user saved: its name and where it is. */
+data class SavedPlace(val name: String, val lat: Double, val lon: Double)
+
 /** A town or city the search can be limited to. */
 data class City(val name: String, val lat: Double, val lon: Double)
 
