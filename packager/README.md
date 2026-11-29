@@ -59,6 +59,14 @@ On Unraid: put this folder on a share (for example
 `/mnt/user/appdata/wo-bin-ich/repo/packager`) and add `./update.sh koeln` as
 a monthly job in the User Scripts plugin.
 
+The build is gentle on the server: it takes at most half the cores and
+three quarters of the RAM (`CPUS`, `MEMORY` in `.env`), gives way to other
+containers, and running out of memory stops only the build. Map and
+routing are built again only when the OpenStreetMap extract changed; the
+search index (with the official address lists) is built every time. Run it
+at night, for example with the schedule `0 1 1 * *` (the 1st of each month,
+1:00).
+
 The first run downloads Planetiler's extra sources (water polygons, Natural
 Earth, about 1 GB) into `DATA_DIR/sources`; later runs reuse them.
 
