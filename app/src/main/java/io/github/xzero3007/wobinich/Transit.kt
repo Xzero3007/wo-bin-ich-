@@ -27,6 +27,18 @@ data class TransitLeg(
     val walk get() = mode == "WALK"
 }
 
+/** One departure at a stop. [minutes] from now, [delay] in minutes against the timetable. */
+data class Departure(
+    val line: String,
+    val mode: String,
+    val headsign: String,
+    val time: String,
+    val minutes: Long,
+    val delay: Int,
+    val track: String,
+    val cancelled: Boolean,
+)
+
 /** One connection from start to destination. */
 data class Itinerary(val start: String, val end: String, val seconds: Double, val transfers: Int, val legs: List<TransitLeg>)
 
@@ -73,6 +85,53 @@ object Transit {
             }
         }
         throw RouteError("Transitous kennt die Anfrage nicht ($lastError).")
+    }
+
+    /** The next departures at a stop, found by its place (Transitous looks within 150 m). Online, only when a stop is tapped. */
+    fun departures(context: Context, at: Pt): List<Departure> {
+        val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
+        val query = "center=${at.lat},${at.lon}&radius=150&n=12&language=de"
+        for (v in listOf("v6", "v5")) {
+            val conn = URL("$BASE/$v/stoptimes?$query").openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 30_000
+                conn.setRequestProperty("User-Agent", "WoBinIch/$version (+https://github.com/Xzero3007/wo-bin-ich-)")
+                conn.setRequestProperty("Accept", "application/json")
+                val code = conn.responseCode
+                if (code == 404) continue
+                if (code != 200) throw RouteError("Transitous antwortet nicht (HTTP $code).")
+                return parseDepartures(conn.inputStream.bufferedReader().use { it.readText() })
+            } catch (e: RouteError) {
+                throw e
+            } catch (e: java.io.IOException) {
+                throw RouteError("Keine Verbindung zu Transitous. Abfahrten brauchen Internet.")
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw RouteError("Transitous kennt die Anfrage nicht.")
+    }
+
+    fun parseDepartures(body: String, now: java.time.Instant = java.time.Instant.now()): List<Departure> {
+        val list = JSONObject(body).optJSONArray("stopTimes") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val st = list.getJSONObject(i)
+            val place = st.optJSONObject("place") ?: return@mapNotNull null
+            val iso = place.optString("departure").ifBlank { return@mapNotNull null }
+            val real = runCatching { OffsetDateTime.parse(iso).toInstant() }.getOrNull() ?: return@mapNotNull null
+            val planned = runCatching { OffsetDateTime.parse(place.optString("scheduledDeparture")).toInstant() }.getOrNull()
+            Departure(
+                line = st.optString("displayName").ifBlank { st.optString("routeShortName") }.ifBlank { st.optString("tripShortName") },
+                mode = st.optString("mode"),
+                headsign = st.optString("headsign"),
+                time = time(iso),
+                minutes = java.time.Duration.between(now, real).toMinutes(),
+                delay = planned?.let { java.time.Duration.between(it, real).toMinutes().toInt() } ?: 0,
+                track = place.optString("track"),
+                cancelled = st.optBoolean("cancelled") || place.optBoolean("cancelled"),
+            )
+        }
     }
 
     private fun time(iso: String): String = if (iso.isBlank()) "" else runCatching {

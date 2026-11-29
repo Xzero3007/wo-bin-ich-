@@ -64,6 +64,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -79,6 +80,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -119,6 +122,10 @@ class MainActivity : ComponentActivity() {
     private var routeLines: List<Pair<List<Pt>, Boolean>> = emptyList()
     /** While navigating the camera follows the position; "always locate" leaves the camera alone. */
     private var navigating = false
+    /** A stop or place tapped on the map, for the Compose side to show. */
+    private val tapped = mutableStateOf<Any?>(null)
+    /** Raised for every new look of the map's symbols, so an older load is dropped. */
+    private var layerLoad = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +139,15 @@ class MainActivity : ComponentActivity() {
             m.uiSettings.isRotateGesturesEnabled = true
             m.uiSettings.isCompassEnabled = true
             loadStyle(force = true)
+            m.addOnCameraIdleListener { refreshLayers() }
+            m.addOnMapClickListener { point ->
+                val px = m.projection.toScreenLocation(point)
+                val r = 14 * resources.displayMetrics.density
+                val box = android.graphics.RectF(px.x - r, px.y - r, px.x + r, px.y + r)
+                val f = m.queryRenderedFeatures(box, *TAP_LAYERS).firstOrNull() ?: return@addOnMapClickListener false
+                tapped.value = featureToThing(f)
+                tapped.value != null
+            }
         }
 
         setContent {
@@ -147,6 +163,8 @@ class MainActivity : ComponentActivity() {
                     onRoute = { lines, fit -> showRoute(lines, fit) },
                     onNavigate = { on -> navigating = on },
                     onFollow = { follow(it) },
+                    tapped = tapped,
+                    onLayersChanged = { refreshLayers() },
                 )
             }
         }
@@ -170,8 +188,10 @@ class MainActivity : ComponentActivity() {
             style = it
             addPlaceLayers(it)
             addRouteLayers(it)
+            addSymbolLayers(it)
             showPlaces(places, picked, move = false)
             showRoute(routeLines, fit = false)
+            refreshLayers()
         }
     }
 
@@ -296,9 +316,133 @@ class MainActivity : ComponentActivity() {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(camera), 900)
     }
 
+    /**
+     * Stops and places as symbols, under the route line. What shows depends
+     * on the zoom: main stations from 11, rail stops from 13, buses from 15;
+     * names from 14 (buses 16); places as dots from 14.5, with sign and name
+     * from 16.
+     */
+    private fun addSymbolLayers(s: Style) {
+        s.addSource(GeoJsonSource(STOPS))
+        s.addSource(GeoJsonSource(POIS))
+        val below = "$ROUTE-ride"
+        s.addLayerBelow(
+            CircleLayer("$POIS-dot", POIS).withProperties(
+                PropertyFactory.circleColor(Expression.toColor(Expression.get("color"))),
+                PropertyFactory.circleRadius(4f),
+                PropertyFactory.circleStrokeColor(Expression.color(0xFFFFFFFF.toInt())),
+                PropertyFactory.circleStrokeWidth(1.5f),
+            ).apply { minZoom = 14.5f; maxZoom = 16f },
+            below,
+        )
+        s.addLayerBelow(
+            SymbolLayer("$POIS-pin", POIS).withProperties(
+                PropertyFactory.iconImage(Expression.get("pin")),
+                PropertyFactory.textField(Expression.step(Expression.zoom(), Expression.literal(""), Expression.stop(16.5, Expression.get("title")))),
+                PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+                PropertyFactory.textSize(11f),
+                PropertyFactory.textAnchor("top"),
+                PropertyFactory.textOffset(arrayOf(0f, 1.2f)),
+                PropertyFactory.textOptional(true),
+                PropertyFactory.textHaloColor(Expression.color(0xFFFFFFFF.toInt())),
+                PropertyFactory.textHaloWidth(1.5f),
+            ).apply { minZoom = 16f },
+            below,
+        )
+        fun stops(id: String, filter: Expression, min: Float, namesFrom: Double) = SymbolLayer(id, STOPS).withProperties(
+            PropertyFactory.iconImage(Expression.get("badge")),
+            PropertyFactory.textField(Expression.step(Expression.zoom(), Expression.literal(""), Expression.stop(namesFrom, Expression.get("name")))),
+            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+            PropertyFactory.textSize(11f),
+            PropertyFactory.textAnchor("top"),
+            PropertyFactory.textOffset(arrayOf(0f, 1.1f)),
+            PropertyFactory.textOptional(true),
+            PropertyFactory.textColor(Expression.color(0xFF1F2328.toInt())),
+            PropertyFactory.textHaloColor(Expression.color(0xFFFFFFFF.toInt())),
+            PropertyFactory.textHaloWidth(1.5f),
+        ).withFilter(filter).apply { minZoom = min }
+        val rank = Expression.get("rank")
+        s.addLayerBelow(stops("$STOPS-bus", Expression.eq(rank, Expression.literal(3)), 15f, 16.0), below)
+        s.addLayerBelow(stops("$STOPS-rail", Expression.any(Expression.eq(rank, Expression.literal(1)), Expression.eq(rank, Expression.literal(2))), 13f, 14.0), below)
+        s.addLayerBelow(stops("$STOPS-main", Expression.eq(rank, Expression.literal(0)), 11f, 14.0), below)
+    }
+
+    /** Loads the symbols for what the screen shows, off the main thread; only the newest load is used. */
+    private fun refreshLayers() {
+        val m = map ?: return
+        val zoom = m.cameraPosition.zoom
+        val load = ++layerLoad
+        if (zoom < 11) {
+            style?.getSourceAs<GeoJsonSource>(STOPS)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+            style?.getSourceAs<GeoJsonSource>(POIS)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+            return
+        }
+        val b = m.projection.visibleRegion.latLngBounds
+        // A margin around the screen, so a small move needs no new load.
+        val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.25
+        val dLon = (b.longitudeEast - b.longitudeWest) * 0.25
+        val south = b.latitudeSouth - dLat
+        val north = b.latitudeNorth + dLat
+        val west = b.longitudeWest - dLon
+        val east = b.longitudeEast + dLon
+        val off = Prefs.mapOff(this)
+        val kinds = MapLayers.TRANSIT.map { it.first }.filter { it !in off }.toSet()
+        val groups = MapLayers.GROUPS.map { it.id }.filter { it !in off }.toSet()
+        val app = applicationContext
+        val density = resources.displayMetrics.density
+        Thread {
+            val stops = runCatching { MapLayers.stops(app, south, west, north, east, kinds) }.getOrDefault(emptyList())
+            val pois = if (zoom >= 14.5) runCatching { MapLayers.places(app, south, west, north, east, groups) }.getOrDefault(emptyList()) else emptyList()
+            val badges = stops.map { it.badge to it }.distinctBy { it.first }
+            runOnUiThread {
+                if (load != layerLoad) return@runOnUiThread
+                val s = style ?: return@runOnUiThread
+                for ((key, stop) in badges) if (s.getImage(key) == null) s.addImage(key, MapLayers.badge(stop, density))
+                for (g in MapLayers.GROUPS) if (s.getImage("pin:${g.id}") == null) s.addImage("pin:${g.id}", MapLayers.pin(g, density))
+                s.getSourceAs<GeoJsonSource>(STOPS)?.setGeoJson(FeatureCollection.fromFeatures(stops.map { st ->
+                    Feature.fromGeometry(Point.fromLngLat(st.lon, st.lat)).apply {
+                        addStringProperty("name", st.name)
+                        addStringProperty("badge", st.badge)
+                        addNumberProperty("rank", st.rank)
+                        addStringProperty("kinds", st.kinds.joinToString(","))
+                        addStringProperty("lines", st.lines.joinToString(";"))
+                    }
+                }))
+                s.getSourceAs<GeoJsonSource>(POIS)?.setGeoJson(FeatureCollection.fromFeatures(pois.mapNotNull { p ->
+                    val g = MapLayers.groupOf(p.category) ?: return@mapNotNull null
+                    Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
+                        addNumberProperty("id", p.id)
+                        addStringProperty("title", p.title)
+                        addStringProperty("pin", "pin:${g.id}")
+                        addStringProperty("color", String.format("#%06X", g.color and 0xFFFFFF))
+                    }
+                }))
+            }
+        }.start()
+    }
+
+    /** A tapped symbol as a Stop or a Place. */
+    private fun featureToThing(f: Feature): Any? {
+        val pt = f.geometry() as? Point ?: return null
+        return if (f.hasProperty("badge")) {
+            Stop(
+                f.getStringProperty("name"),
+                f.getStringProperty("kinds").split(",").filter { it.isNotBlank() },
+                f.getStringProperty("lines").split(";").filter { it.isNotBlank() },
+                pt.latitude(), pt.longitude(),
+            )
+        } else if (f.hasProperty("pin")) {
+            val id = f.getNumberProperty("id").toLong()
+            Search.byId(this, id) ?: Place(id, "poi", f.getStringProperty("title"), null, null, null, null, null, pt.latitude(), pt.longitude(), 0.0)
+        } else null
+    }
+
     companion object {
         private const val PLACES = "places"
         private const val ROUTE = "route"
+        private const val STOPS = "stops"
+        private const val POIS = "pois"
+        private val TAP_LAYERS = arrayOf("$STOPS-main", "$STOPS-rail", "$STOPS-bus", "$POIS-pin", "$POIS-dot")
     }
 
     @SuppressLint("MissingPermission") // asked for before Locate.once
@@ -385,6 +529,8 @@ private fun App(
     onRoute: (List<Pair<List<Pt>, Boolean>>, Boolean) -> Unit,
     onNavigate: (Boolean) -> Unit,
     onFollow: (Location) -> Unit,
+    tapped: androidx.compose.runtime.MutableState<Any?>,
+    onLayersChanged: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
@@ -426,6 +572,15 @@ private fun App(
     var pickTime by remember { mutableStateOf(false) }
     // Typing a start or destination: "from", "to", or null.
     var picking by remember { mutableStateOf<String?>(null) }
+    // A stop tapped on the map, and its departures (online, asked when tapped).
+    var stop by remember { mutableStateOf<Stop?>(null) }
+    var departures by remember { mutableStateOf<List<Departure>?>(null) }
+    var depError by remember { mutableStateOf<String?>(null) }
+    var layersOpen by remember { mutableStateOf(false) }
+    var mapOff by remember { mutableStateOf(Prefs.mapOff(context)) }
+    var searchFocused by remember { mutableStateOf(false) }
+    // "Ab hier" at a stop: the next route starts there instead of at the position.
+    var pendingFrom by remember { mutableStateOf<Pair<String, Pt>?>(null) }
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -521,9 +676,42 @@ private fun App(
 
     fun startRoute(p: Place) {
         routeTo = p
-        routeFrom = null
-        fromName = "Mein Standort"
-        askLocation { locateStart() }
+        stop = null
+        val from = pendingFrom
+        pendingFrom = null
+        if (from != null) {
+            fromName = from.first
+            routeFrom = from.second
+        } else {
+            routeFrom = null
+            fromName = "Mein Standort"
+            askLocation { locateStart() }
+        }
+    }
+
+    // A symbol tapped on the map: a stop opens its card, a place its place card.
+    LaunchedEffect(tapped.value) {
+        when (val t = tapped.value) {
+            is Stop -> { stop = t; selected = null; focus.clearFocus() }
+            is Place -> { stop = null; selected = t; onPlaces(emptyList(), t, false); focus.clearFocus() }
+            else -> return@LaunchedEffect
+        }
+        tapped.value = null
+    }
+
+    LaunchedEffect(stop) {
+        val st = stop ?: return@LaunchedEffect
+        departures = null
+        depError = null
+        withContext(Dispatchers.IO) { runCatching { Transit.departures(context, Pt(st.lat, st.lon)) } }
+            .onSuccess { departures = it }
+            .onFailure { depError = it.message }
+    }
+
+    fun setOff(off: Set<String>) {
+        mapOff = off
+        Prefs.setMapOff(context, off)
+        onLayersChanged()
     }
 
     // Works the route out whenever start, destination or the way of travel change.
@@ -604,7 +792,8 @@ private fun App(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp, modifier = Modifier.weight(1f)) {
                 TextField(
                     value = field,
                     onValueChange = { field = it; category = null },
@@ -624,8 +813,14 @@ private fun App(
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { searchFocused = it.isFocused },
                 )
+            }
+            Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp) {
+                IconButton(onClick = { focus.clearFocus(); layersOpen = true }, modifier = Modifier.height(56.dp).width(56.dp)) {
+                    Icon(Icons.Filled.Menu, contentDescription = "Ebenen")
+                }
+            }
             }
 
             if (selected == null && saved.isNotEmpty()) {
@@ -654,7 +849,36 @@ private fun App(
                 )
             }
 
-            if (selected == null) {
+            // Not searching: quick switches for the map's symbols.
+            if (selected == null && !searchFocused && query.isBlank() && category == null) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        val transitOn = MapLayers.TRANSIT.any { it.first !in mapOff }
+                        FilterChip(
+                            selected = transitOn,
+                            onClick = {
+                                val ids = MapLayers.TRANSIT.map { it.first }
+                                setOff(if (transitOn) mapOff + ids else mapOff - ids.toSet())
+                            },
+                            label = { Text("Haltestellen") },
+                            colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
+                    items(MapLayers.GROUPS.take(4)) { g ->
+                        val on = g.id !in mapOff
+                        FilterChip(
+                            selected = on,
+                            onClick = { setOff(if (on) mapOff + g.id else mapOff - g.id) },
+                            label = { Text(g.name.substringBefore(" &")) },
+                            leadingIcon = { Box(Modifier.width(10.dp).height(10.dp).background(Color(g.color), RoundedCornerShape(5.dp))) },
+                            colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
+                }
+            }
+
+            // Searching: nearby lists by kind.
+            if (selected == null && (searchFocused || query.isNotBlank() || category != null)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(Search.CATEGORIES) { c ->
                         FilterChip(
@@ -821,12 +1045,22 @@ private fun App(
                     onStop = { stopNavigation() },
                     onClose = { closeRoute() },
                 )
+            } else if (stop != null) {
+                StopCard(
+                    stop = stop!!,
+                    departures = departures,
+                    error = depError,
+                    onRoute = { st -> startRoute(Place(-2, "stop", st.name, null, null, null, null, null, st.lat, st.lon, 0.0)) },
+                    onFrom = { st -> pendingFrom = st.name to Pt(st.lat, st.lon); stop = null; picking = "to" },
+                    onSave = { st -> namingNew = true; naming = SavedPlace(st.name, st.lat, st.lon) },
+                    onClose = { stop = null },
+                )
             } else selected?.let { p ->
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
                         if (p.subtitle.isNotBlank()) Text(p.subtitle, style = MaterialTheme.typography.bodyMedium)
-                        if (p.kind != "saved") Text(
+                        if (p.kind != "saved" && p.distance > 0) Text(
                             "${Search.distanceText(p.distance)} von der Kartenmitte bei der Suche",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -890,7 +1124,15 @@ private fun App(
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).safeDrawingPadding())
         }
 
-        if (navigating && !showPackages) {
+        if (layersOpen) {
+            ModalBottomSheet(onDismissRequest = { layersOpen = false }) {
+                LayersSheet(off = mapOff, onChange = { setOff(it) })
+            }
+        }
+
+        if (stop != null && routeTo == null && !showPackages) {
+            BackHandler { stop = null }
+        } else if (navigating && !showPackages) {
             BackHandler { stopNavigation() }
         } else if (routeTo != null && !showPackages) {
             BackHandler { closeRoute() }
@@ -1441,5 +1683,135 @@ private fun PlacePicker(
                 }
             }
         }
+    }
+}
+
+/** A tapped stop: its name, lines, route buttons and the next departures (online). */
+@Composable
+private fun StopCard(
+    stop: Stop,
+    departures: List<Departure>?,
+    error: String?,
+    onRoute: (Stop) -> Unit,
+    onFrom: (Stop) -> Unit,
+    onSave: (Stop) -> Unit,
+    onClose: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stop.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Schließen") }
+            }
+            Text(stop.kindText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (stop.lines.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(stop.lines.take(16)) { line -> LineBadge(line, null) }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onRoute(stop) }) { Text("Route hierher") }
+                OutlinedButton(onClick = { onFrom(stop) }) { Text("Ab hier") }
+                OutlinedButton(onClick = { onSave(stop) }) { Text("Merken") }
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("Nächste Abfahrten", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("online · Transitous", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            when {
+                error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                departures == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                departures.isEmpty() -> Text("Keine Abfahrten in nächster Zeit.", style = MaterialTheme.typography.bodySmall)
+                else -> LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                    items(departures) { d ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LineBadge(d.line.ifBlank { Transit.modeName(d.mode) }, d.mode)
+                            Text(d.headsign, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            if (d.track.isNotBlank()) Text("Gl. ${d.track}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val late = d.delay >= 2
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    when {
+                                        d.cancelled -> "fällt aus"
+                                        d.minutes <= 0 -> "jetzt"
+                                        d.minutes < 20 -> "${d.minutes} Min."
+                                        else -> d.time
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (late || d.cancelled) MaterialTheme.colorScheme.error else Color.Unspecified,
+                                )
+                                if (late && !d.cancelled) Text("+${d.delay}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A line's name on its kind's colour: S green and round, U blue, tram red, bus yellow. */
+@Composable
+private fun LineBadge(line: String, mode: String?) {
+    val kind = when {
+        mode == "SUBURBAN" || line.startsWith("S") && line.drop(1).all { it.isDigit() } -> "sbahn"
+        mode == "SUBWAY" || mode == "METRO" || line.startsWith("U") && line.drop(1).all { it.isDigit() } -> "ubahn"
+        mode == "TRAM" -> "tram"
+        mode == "BUS" || mode == "COACH" -> "bus"
+        mode != null && mode.contains("RAIL") -> "train"
+        else -> "ubahn"
+    }
+    val (bg, fg) = when (kind) {
+        "sbahn" -> Color(0xFF2E7D32) to Color.White
+        "tram" -> Color(0xFFC62828) to Color.White
+        "bus" -> Color(0xFFFBC02D) to Color(0xFF1F2328)
+        "train" -> Color(0xFF37474F) to Color.White
+        else -> Color(0xFF1565C0) to Color.White
+    }
+    val shape = if (kind == "sbahn" || kind == "bus") RoundedCornerShape(11.dp) else RoundedCornerShape(4.dp)
+    Box(Modifier.heightIn(min = 22.dp).widthIn(min = 40.dp).background(bg, shape).padding(horizontal = 6.dp, vertical = 2.dp), contentAlignment = Alignment.Center) {
+        Text(line, color = fg, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+    }
+}
+
+/** Which symbols the map shows: transit kinds and place groups; kept in the settings. */
+@Composable
+private fun LayersSheet(off: Set<String>, onChange: (Set<String>) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).navigationBarsPadding().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Auf der Karte zeigen", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("BUS & BAHN", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((id, name) in MapLayers.TRANSIT) {
+                val on = id !in off
+                FilterChip(
+                    selected = on,
+                    onClick = { onChange(if (on) off + id else off - id) },
+                    label = { Text(name) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Text("ORTE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (g in MapLayers.GROUPS) {
+            val on = g.id !in off
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onChange(if (on) off + g.id else off - g.id) }, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(20.dp).height(20.dp).background(Color(g.color), RoundedCornerShape(10.dp)))
+                Spacer(Modifier.width(12.dp))
+                Text(g.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Text(g.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = on, onCheckedChange = { onChange(if (on) off + g.id else off - g.id) })
+            }
+        }
+        Text(
+            "Alles kommt aus dem Suchpaket auf dem Handy, ohne Internet. Nur die Abfahrtszeiten an einer Haltestelle werden online geholt, wenn du sie antippst. Haltestellen erscheinen nach dem nächsten Paket-Update deines Servers.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
     }
 }

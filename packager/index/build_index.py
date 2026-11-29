@@ -28,6 +28,7 @@ import time
 import osmium
 
 import official
+from stops import merge_stops, stop_kind
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_VERSION = 1
@@ -43,14 +44,20 @@ def cell_of(lat, lon):
 LOCALITY = {"city", "town", "village", "suburb", "quarter", "neighbourhood", "hamlet"}
 
 
+
 class Collector:
     def __init__(self, categories):
         self.categories = categories
         self.rows = []
         self.streets = {}
+        self.stops = []
 
     def take(self, tags, lat, lon):
         name = tags.get("name")
+        kind = stop_kind(tags)
+        if kind and name:
+            refs = {r.strip() for r in tags.get("route_ref", "").replace(",", ";").split(";") if r.strip()}
+            self.stops.append((name, kind, refs, lat, lon))
         category = None
         for key in ("amenity", "shop", "leisure", "tourism", "railway", "public_transport"):
             value = tags.get(key)
@@ -112,6 +119,17 @@ CREATE TABLE place (
     cell INTEGER NOT NULL
 );
 CREATE INDEX place_cell ON place (cell, category);
+-- Transit stops for the map's symbols: kind train, sbahn, ubahn, tram or
+-- bus; lines from route_ref, ";"-separated.
+CREATE TABLE stop (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    lines TEXT,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL
+);
+CREATE INDEX stop_lat ON stop (lat, lon);
 CREATE VIRTUAL TABLE place_search USING fts4 (
     content="place", name, street, housenumber, postcode, city,
     tokenize=unicode61 "remove_diacritics=2"
@@ -199,6 +217,9 @@ def build(source, target, region):
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (r + (cell_of(r[7], r[8]),) for r in rows),
     )
+    stops = merge_stops(collector.stops)
+    db.executemany("INSERT INTO stop (name, kind, lines, lat, lon) VALUES (?, ?, ?, ?, ?)", stops)
+    print(f"  {len(stops):,} stops", flush=True)
     db.execute("INSERT INTO place_search (place_search) VALUES ('rebuild')")
     db.execute("INSERT INTO place_search (place_search) VALUES ('optimize')")
     db.executemany(

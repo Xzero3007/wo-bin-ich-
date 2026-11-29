@@ -62,4 +62,34 @@ class RoutingTest {
         assertEquals("2", t.legs[1].track)
         assertEquals(2, t.legs[1].shape.size)
     }
+
+    @Test
+    fun readsDepartures() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Berlin"))
+        val body = """{"stopTimes":[{"mode":"TRAM","displayName":"12","headsign":"Zollstock",
+            "place":{"name":"Hansaring","lat":50.95,"lon":6.95,"departure":"2026-11-29T09:06:00Z","scheduledDeparture":"2026-11-29T09:04:00Z","track":"2"}}],
+            "place":{"name":"Hansaring","lat":50.95,"lon":6.95},"previousPageCursor":"","nextPageCursor":""}"""
+        val list = Transit.parseDepartures(body, java.time.Instant.parse("2026-11-29T09:00:00Z"))
+        assertEquals(1, list.size)
+        assertEquals("12", list[0].line)
+        assertEquals("10:06", list[0].time)
+        assertEquals(6L, list[0].minutes)
+        assertEquals(2, list[0].delay)
+        assertEquals("2", list[0].track)
+    }
+
+    @Test
+    fun joinsTransferPoints() {
+        val raw = listOf(
+            Stop("Hansaring", listOf("sbahn"), listOf("S11"), 50.9480, 6.9440),
+            Stop("Hansaring", listOf("ubahn"), listOf("12", "15"), 50.9483, 6.9447),
+            Stop("Hansaring", listOf("bus"), emptyList(), 50.9700, 6.9900),
+        )
+        val joined = MapLayers.join(raw).sortedBy { it.lat }
+        assertEquals(2, joined.size)
+        assertEquals(listOf("sbahn", "ubahn"), joined[0].kinds)
+        assertEquals(1, joined[0].rank)
+        assertEquals(3, joined[1].rank)
+        assertEquals("stop:sbahn+ubahn", joined[0].badge)
+    }
 }
