@@ -48,6 +48,9 @@ data class Place(
         }
 }
 
+/** A town or city the search can be limited to. */
+data class City(val name: String, val lat: Double, val lon: Double)
+
 /** A category button: what it is called and which index categories it covers. */
 data class Category(val label: String, val ids: List<String>)
 
@@ -133,9 +136,9 @@ object Search {
             .split(Regex("[^\\p{L}\\p{N}]+"))
             .filter { it.isNotEmpty() }
 
-    /** Text search, nearest to (lat, lon) first. Streets and places before single addresses unless a number is typed. */
+    /** Text search, nearest to (lat, lon) first. With [radius] (metres) only places inside that box around (lat, lon). */
     @Synchronized
-    fun find(context: Context, query: String, lat: Double, lon: Double, limit: Int = 40): List<Place> {
+    fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40): List<Place> {
         val db = db(context) ?: return emptyList()
         val words = terms(query)
         if (words.isEmpty() || words.joinToString("").length < 2) return emptyList()
@@ -150,6 +153,11 @@ object Search {
             "(lower(replace(coalesce(p.housenumber, ''), ' ', '')) NOT IN (${numbers.joinToString(",") { "'$it'" }})), "
         val order = exactFirst + (if (hasNumber) "" else "(p.kind = 'address'), ") +
             "((p.lat - $lat) * (p.lat - $lat) + (p.lon - $lon) * (p.lon - $lon) * ${k * k})"
+        val box = radius?.let { r ->
+            val dLat = r / 111_000.0
+            val dLon = r / (111_000.0 * k)
+            " AND p.lat BETWEEN ${lat - dLat} AND ${lat + dLat} AND p.lon BETWEEN ${lon - dLon} AND ${lon + dLon}"
+        } ?: ""
         val match = words.joinToString(" ") { if (houseNumber.matches(it)) "housenumber:$it*" else "$it*" }
         // Typed text finds streets, places and addresses. Shops and the like only
         // when their own name fits, not when they stand in a matching street.
@@ -157,7 +165,7 @@ object Search {
         val found = try {
             db.rawQuery(
                 "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
-                    "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? " +
+                    "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ?$box " +
                     "AND (p.kind <> 'poi' OR ($poiName)) ORDER BY $order LIMIT $limit",
                 (listOf(match) + words.map { "%$it%" }).toTypedArray(),
             ).use { read(it, lat, lon) }
@@ -168,7 +176,7 @@ object Search {
                 " AND (p.kind <> 'poi' OR ($poiName))"
             db.rawQuery(
                 "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
-                    "FROM place p WHERE $where ORDER BY $order LIMIT $limit",
+                    "FROM place p WHERE $where$box ORDER BY $order LIMIT $limit",
                 (like.flatMap { listOf(it, it, it, it) } + words.map { "%$it%" }).toTypedArray(),
             ).use { read(it, lat, lon) }
         }
@@ -185,6 +193,21 @@ object Search {
             if (exact.isNotEmpty()) return exact
         }
         return kept
+    }
+
+    /** Places (cities, towns, villages) whose name contains [filter], biggest first. */
+    @Synchronized
+    fun cities(context: Context, filter: String, limit: Int = 60): List<City> {
+        val db = db(context) ?: return emptyList()
+        return db.rawQuery(
+            "SELECT name, lat, lon FROM place WHERE kind = 'locality' AND category IN ('city', 'town', 'village') " +
+                "AND lower(name) LIKE ? ORDER BY (category = 'city') DESC, name LIMIT ?",
+            arrayOf("%${filter.trim().lowercase()}%", limit.toString()),
+        ).use { c ->
+            val out = ArrayList<City>()
+            while (c.moveToNext()) out += City(c.getString(0), c.getDouble(1), c.getDouble(2))
+            out
+        }
     }
 
     /** Places of these categories within about [radius] metres, nearest first. */
