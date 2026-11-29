@@ -50,6 +50,6 @@ services:
     image: nginx:1.27-alpine
     restart: unless-stopped
     ports:
-      - "${PORT:-8088}:80"
+      - "${PORT:-8095}:80"
     volumes:
       - ${DATA_DIR:-./data}/public:/usr/share/nginx/html:ro
