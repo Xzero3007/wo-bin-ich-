@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>wo-bin-ich-serve</Name>
+  <Repository>nginx:1.27-alpine</Repository>
+  <Registry>https://hub.docker.com/_/nginx</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Xzero3007/wo-bin-ich-</Support>
+  <Project>https://github.com/Xzero3007/wo-bin-ich-</Project>
+  <Overview>Serves the offline map and search files of Wo bin ich? on the home network. Files are built by packager/update.sh; this container only serves the public folder.</Overview>
+  <Category>Other:</Category>
+  <WebUI>http://[IP]:[PORT:80]/manifest.json</WebUI>
+  <Icon></Icon>
+  <ExtraParams></ExtraParams>
+  <PostArgs></PostArgs>
+  <CPUset></CPUset>
+  <DateInstalled></DateInstalled>
+  <Config Name="Web port" Target="80" Default="8088" Mode="tcp" Description="Port on the server; the app asks for http://server:port" Type="Port" Display="always" Required="true" Mask="false">8088</Config>
+  <Config Name="Public folder" Target="/usr/share/nginx/html" Default="/mnt/user/appdata/wo-bin-ich/public" Mode="ro" Description="Where update.sh publishes the files" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wo-bin-ich/public</Config>
+</Container>
