@@ -33,6 +33,13 @@ object Prefs {
 
     fun setAlwaysLocate(context: Context, on: Boolean) = prefs(context).edit().putBoolean("always_locate", on).apply()
 
+    /** Map symbols switched off (transit kinds and place groups); sport and culture start off. */
+    fun mapOff(context: Context): Set<String> =
+        prefs(context).getStringSet("map_off", null)?.toSet()
+            ?: MapLayers.GROUPS.filter { !it.onByDefault }.map { it.id }.toSet()
+
+    fun setMapOff(context: Context, off: Set<String>) = prefs(context).edit().putStringSet("map_off", off).apply()
+
     /** Spoken directions while navigating; on by default. */
     fun voice(context: Context): Boolean = prefs(context).getBoolean("voice", true)
 

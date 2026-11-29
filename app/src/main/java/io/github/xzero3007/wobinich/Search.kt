@@ -116,7 +116,7 @@ object Search {
         File(Packages.dir(context, region), "search.sqlite").takeIf { it.isFile && it.length() > 0 }
 
     @Synchronized
-    private fun db(context: Context): SQLiteDatabase? {
+    internal fun db(context: Context): SQLiteDatabase? {
         val file = file(context, Prefs.region(context)) ?: return null
         val path = file.absolutePath
         val stamp = "$path:${file.lastModified()}"
@@ -237,7 +237,18 @@ object Search {
             .take(limit)
     }
 
-    private fun read(c: Cursor, lat: Double, lon: Double): List<Place> {
+    /** One place by its row id (a symbol tapped on the map). */
+    fun byId(context: Context, id: Long): Place? {
+        val db = db(context) ?: return null
+        return runCatching {
+            db.rawQuery(
+                "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place WHERE id = ?",
+                arrayOf(id.toString()),
+            ).use { read(it, 0.0, 0.0) }.firstOrNull()?.copy(distance = 0.0)
+        }.getOrNull()
+    }
+
+    internal fun read(c: Cursor, lat: Double, lon: Double): List<Place> {
         val out = ArrayList<Place>(c.count)
         while (c.moveToNext()) {
             val pLat = c.getDouble(8)
