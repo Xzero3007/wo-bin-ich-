@@ -164,6 +164,31 @@ def read_nrw_gebref(path, wanted):
                 }
 
 
+def read_berlin_hk(path, wanted):
+    """Berlin's Hauskoordinaten (ZSHH format, EPSG:25833, from gdi.berlin.de):
+    the same columns as NRW's, except that field 13 is the postcode."""
+    with zipfile.ZipFile(path) as z:
+        name = next(n for n in z.namelist() if n.lower().startswith("adressen") and n.endswith(".txt"))
+        with z.open(name) as raw:
+            for line in io.TextIOWrapper(raw, encoding="utf-8", newline=""):
+                f = line.rstrip("\r\n").split(";")
+                if len(f) < 20 or f[0] != "":
+                    continue
+                if f[2] not in ("A", "B", "C"):
+                    continue
+                lat, lon = utm_to_latlon(float(f[18]), float(f[19]), int(f[17]))
+                yield {
+                    "street": f[14],
+                    "number": f[15] + f[16],
+                    "city": "Berlin",
+                    "postcode": f[13] or None,
+                    "lat": lat,
+                    "lon": lon,
+                    "key": f[1],
+                    "same": (f[1],),
+                }
+
+
 def _dbf_records(raw):
     """Rows of a dBASE file (a shapefile's attribute table) as dicts of str."""
     head = raw.read(32)
@@ -212,7 +237,8 @@ def read_koeln_adressen(path, wanted):
                 }
 
 
-READERS = {"nrw-gebref": read_nrw_gebref, "koeln-adressen": read_koeln_adressen}
+READERS = {"nrw-gebref": read_nrw_gebref, "koeln-adressen": read_koeln_adressen,
+           "berlin-hk": read_berlin_hk}
 
 
 def read_source(source, path, wanted):
