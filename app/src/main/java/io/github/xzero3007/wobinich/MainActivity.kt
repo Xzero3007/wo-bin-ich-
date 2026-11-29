@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -94,11 +95,14 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 class MainActivity : ComponentActivity() {
@@ -110,6 +114,10 @@ class MainActivity : ComponentActivity() {
     /** Search results on the map, kept so a reloaded style shows them again. */
     private var places: List<Place> = emptyList()
     private var picked: Place? = null
+    /** The route on the map: each piece with whether it is walked (dashed). */
+    private var routeLines: List<Pair<List<Pt>, Boolean>> = emptyList()
+    /** While navigating the camera follows the position; "always locate" leaves the camera alone. */
+    private var navigating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -135,6 +143,9 @@ class MainActivity : ComponentActivity() {
                     onQuick = { moveTo(it) },
                     center = { center() },
                     onPlaces = { list, sel, fit -> showPlaces(list, sel, fit = fit) },
+                    onRoute = { lines, fit -> showRoute(lines, fit) },
+                    onNavigate = { on -> navigating = on },
+                    onFollow = { follow(it) },
                 )
             }
         }
@@ -157,7 +168,9 @@ class MainActivity : ComponentActivity() {
         m.setStyle(Style.Builder().fromJson(json)) {
             style = it
             addPlaceLayers(it)
+            addRouteLayers(it)
             showPlaces(places, picked, move = false)
+            showRoute(routeLines, fit = false)
         }
     }
 
@@ -221,8 +234,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Route line under the dots: rides solid, walks dashed. */
+    private fun addRouteLayers(s: Style) {
+        s.addSource(GeoJsonSource(ROUTE))
+        val below = "$PLACES-dot"
+        s.addLayerBelow(
+            LineLayer("$ROUTE-ride", ROUTE).withProperties(
+                PropertyFactory.lineColor(Expression.color(0xFF1565C0.toInt())),
+                PropertyFactory.lineWidth(6f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            ).withFilter(Expression.eq(Expression.get("walk"), Expression.literal(false))),
+            below,
+        )
+        s.addLayerBelow(
+            LineLayer("$ROUTE-walk", ROUTE).withProperties(
+                PropertyFactory.lineColor(Expression.color(0xFF5E6B7A.toInt())),
+                PropertyFactory.lineWidth(4f),
+                PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f)),
+            ).withFilter(Expression.eq(Expression.get("walk"), Expression.literal(true))),
+            below,
+        )
+    }
+
+    private fun showRoute(lines: List<Pair<List<Pt>, Boolean>>, fit: Boolean) {
+        routeLines = lines
+        val features = lines.filter { it.first.size >= 2 }.map { (pts, walk) ->
+            Feature.fromGeometry(LineString.fromLngLats(pts.map { Point.fromLngLat(it.lon, it.lat) })).apply {
+                addBooleanProperty("walk", walk)
+            }
+        }
+        style?.getSourceAs<GeoJsonSource>(ROUTE)?.setGeoJson(FeatureCollection.fromFeatures(features))
+        val all = lines.flatMap { it.first }
+        if (fit && all.size > 1) {
+            val bounds = org.maplibre.android.geometry.LatLngBounds.Builder()
+                .includes(all.map { LatLng(it.lat, it.lon) }).build()
+            // Room for the cards above and below.
+            map?.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 120, 420, 120, 620))
+        }
+    }
+
+    /** Navigation: the map follows the position, turned the way of travel. */
+    @SuppressLint("MissingPermission")
+    private fun follow(location: Location) {
+        val m = map ?: return
+        val s = style ?: return
+        val lc = m.locationComponent
+        if (!lc.isLocationComponentActivated) {
+            lc.activateLocationComponent(
+                LocationComponentActivationOptions.builder(this, s).useDefaultLocationEngine(false).build()
+            )
+        }
+        lc.isLocationComponentEnabled = true
+        lc.forceLocationUpdate(location)
+        val camera = CameraPosition.Builder()
+            .target(LatLng(location.latitude, location.longitude))
+            .zoom(maxOf(m.cameraPosition.zoom, 16.5))
+            .apply { if (location.hasBearing() && location.speed > 1f) bearing(location.bearing.toDouble()) }
+            .build()
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(camera), 900)
+    }
+
     companion object {
         private const val PLACES = "places"
+        private const val ROUTE = "route"
     }
 
     @SuppressLint("MissingPermission") // asked for before Locate.once
@@ -277,7 +352,7 @@ class MainActivity : ComponentActivity() {
         mapView.onResume()
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (Prefs.alwaysLocate(this) && granted) Follow.start(this) { moveTo(it) }
+        if (Prefs.alwaysLocate(this) && granted) Follow.start(this) { if (!navigating) moveTo(it) }
     }
     override fun onPause() {
         Follow.stop(this)
@@ -289,7 +364,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
-    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+    override fun onDestroy() { Voice.shutdown(); mapView.onDestroy(); super.onDestroy() }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         mapView.onSaveInstanceState(outState)
@@ -306,6 +381,9 @@ private fun App(
     onQuick: (Location) -> Unit,
     center: () -> Pair<Double, Double>,
     onPlaces: (List<Place>, Place?, Boolean) -> Unit,
+    onRoute: (List<Pair<List<Pt>, Boolean>>, Boolean) -> Unit,
+    onNavigate: (Boolean) -> Unit,
+    onFollow: (Location) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
@@ -324,6 +402,21 @@ private fun App(
     var pickCity by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(Prefs.places(context)) }
     val focus = LocalFocusManager.current
+
+    // Route: to the picked place, from the position or a saved place.
+    var routeTo by remember { mutableStateOf<Place?>(null) }
+    var routeFrom by remember { mutableStateOf<Pt?>(null) }
+    var fromName by remember { mutableStateOf("Mein Standort") }
+    var mode by remember { mutableStateOf(Mode.FOOT) }
+    var route by remember { mutableStateOf<Route?>(null) }
+    var trips by remember { mutableStateOf<List<Itinerary>>(emptyList()) }
+    var trip by remember { mutableStateOf<Int?>(null) }
+    var routeBusy by remember { mutableStateOf(false) }
+    var routeError by remember { mutableStateOf<String?>(null) }
+    var navigating by remember { mutableStateOf(false) }
+    var nav by remember { mutableStateOf<NavState?>(null) }
+    var voiceOn by remember { mutableStateOf(Prefs.voice(context)) }
+    var navigator by remember { mutableStateOf<Navigator?>(null) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
 
@@ -359,8 +452,124 @@ private fun App(
         Locate.once(context, quick = { onQuick(it) }) { locating = false; onLocation(it) }
     }
 
+    fun hasPermission() =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** The route starts at the position: the last known one at once, a newer one when it comes. */
+    fun locateStart() {
+        locating = true
+        routeError = null
+        Locate.once(context, quick = { routeFrom = Pt(it.latitude, it.longitude) }) { fix ->
+            locating = false
+            when (fix) {
+                is Fix.Found -> fix.location
+                is Fix.Old -> fix.location
+                else -> null
+            }?.let { loc ->
+                val p = Pt(loc.latitude, loc.longitude)
+                val was = routeFrom
+                if (was == null || Geo.metres(was, p) > 30) routeFrom = p
+            }
+            if (routeFrom == null) {
+                routeError = "Kein Standort. Wähle einen gemerkten Ort als Start."
+                onLocation(fix)
+            }
+        }
+    }
+
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) locate()
+        if (granted.values.any { it }) {
+            if (routeTo != null && routeFrom == null) locateStart() else locate()
+        } else if (routeTo != null) {
+            routeError = "Ohne Standort-Erlaubnis: wähle einen gemerkten Ort als Start."
+        }
+    }
+
+    fun askLocation(then: () -> Unit) {
+        if (hasPermission()) then()
+        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    fun stopNavigation() {
+        navigator?.stop()
+        navigator = null
+        navigating = false
+        nav = null
+        onNavigate(false)
+    }
+
+    fun closeRoute() {
+        stopNavigation()
+        routeTo = null; routeFrom = null; route = null; trips = emptyList(); trip = null; routeError = null
+        fromName = "Mein Standort"
+        onRoute(emptyList(), false)
+        onPlaces(results, selected, false)
+    }
+
+    fun startRoute(p: Place) {
+        routeTo = p
+        routeFrom = null
+        fromName = "Mein Standort"
+        askLocation { locateStart() }
+    }
+
+    // Works the route out whenever start, destination or the way of travel change.
+    LaunchedEffect(routeTo, routeFrom, mode, state.revision) {
+        val to = routeTo ?: return@LaunchedEffect
+        val from = routeFrom ?: return@LaunchedEffect
+        val dest = Pt(to.lat, to.lon)
+        routeBusy = true
+        routeError = null
+        if (mode == Mode.TRANSIT) {
+            route = null
+            val found = withContext(Dispatchers.IO) { runCatching { Transit.plan(context, from, dest) } }
+            found.onSuccess { list ->
+                trips = list
+                trip = if (list.isNotEmpty()) 0 else null
+                if (list.isEmpty()) routeError = "Keine Verbindung gefunden."
+                list.firstOrNull()?.let { onRoute(it.legs.map { l -> l.shape to l.walk }, true) } ?: onRoute(emptyList(), false)
+            }.onFailure { routeError = it.message; trips = emptyList(); onRoute(emptyList(), false) }
+        } else {
+            trips = emptyList(); trip = null
+            val found = withContext(Dispatchers.IO) { runCatching { Router.route(context, from, dest, mode) } }
+            found.onSuccess { r ->
+                route = r
+                onRoute(listOf(r.line to false), !navigating)
+                navigator?.replace(r)
+            }.onFailure { routeError = it.message ?: "Kein Weg gefunden."; route = null; onRoute(emptyList(), false) }
+        }
+        routeBusy = false
+    }
+
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(navigating) {
+        // The screen stays on while navigating, like any navigation app.
+        view.keepScreenOn = navigating
+        onDispose { view.keepScreenOn = false }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { navigator?.stop() } }
+
+    fun startNavigation() {
+        val r = route ?: return
+        askLocation {
+            val n = Navigator(
+                context, r,
+                onState = { st, loc ->
+                    nav = st
+                    onFollow(loc)
+                    if (st.arrived) {
+                        stopNavigation()
+                        Toast.makeText(context, "Ziel erreicht.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onReroute = { here -> routeFrom = here },
+            )
+            navigator = n
+            navigating = true
+            onNavigate(true)
+            n.start()
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -378,8 +587,8 @@ private fun App(
             }
         }
 
-        // Top: search field, category chips, results.
-        Column(
+        // Top: search field, category chips, results (not while a route shows).
+        if (routeTo == null) Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -492,6 +701,20 @@ private fun App(
             }
         }
 
+        if (routeTo != null) {
+            RouteTop(
+                to = routeTo!!,
+                fromName = fromName,
+                saved = saved,
+                mode = mode,
+                nav = if (navigating) nav else null,
+                onFromHere = { fromName = "Mein Standort"; routeFrom = null; askLocation { locateStart() } },
+                onFromSaved = { sp -> fromName = sp.name; routeFrom = Pt(sp.lat, sp.lon) },
+                onMode = { mode = it },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
         // Bottom: attribution, buttons, the picked place.
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
@@ -524,7 +747,26 @@ private fun App(
                     }
                 }
             }
-            selected?.let { p ->
+            if (routeTo != null) {
+                RouteCard(
+                    route = route,
+                    trips = trips,
+                    trip = trip,
+                    busy = routeBusy || (routeFrom == null && locating),
+                    error = routeError,
+                    navigating = navigating,
+                    nav = nav,
+                    voiceOn = voiceOn,
+                    onVoice = { voiceOn = !voiceOn; Prefs.setVoice(context, voiceOn); if (!voiceOn) Voice.stop() },
+                    onTrip = { i ->
+                        trip = if (trip == i) null else i
+                        trips.getOrNull(i)?.let { onRoute(it.legs.map { l -> l.shape to l.walk }, true) }
+                    },
+                    onGo = { startNavigation() },
+                    onStop = { stopNavigation() },
+                    onClose = { closeRoute() },
+                )
+            } else selected?.let { p ->
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
@@ -534,7 +776,8 @@ private fun App(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { startRoute(p) }) { Text("Route") }
                             if (p.kind != "saved" && saved.none { Search.metres(it.lat, it.lon, p.lat, p.lon) < 5 }) {
                                 OutlinedButton(onClick = {
                                     Prefs.addPlace(context, SavedPlace(p.title, p.lat, p.lon))
@@ -568,7 +811,11 @@ private fun App(
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).safeDrawingPadding())
         }
 
-        if (selected != null && !showPackages) {
+        if (navigating && !showPackages) {
+            BackHandler { stopNavigation() }
+        } else if (routeTo != null && !showPackages) {
+            BackHandler { closeRoute() }
+        } else if (selected != null && !showPackages) {
             BackHandler { selected = null; onPlaces(results, null, false) }
         } else if ((query.isNotEmpty() || category != null) && !showPackages) {
             BackHandler { clearSearch() }
@@ -741,10 +988,177 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                     if (!it) Follow.stop(context)
                 })
             }
+            var voice by remember { mutableStateOf(Prefs.voice(context)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sprachansagen beim Navigieren", Modifier.weight(1f))
+                Switch(checked = voice, onCheckedChange = {
+                    voice = it
+                    Prefs.setVoice(context, it)
+                    if (!it) Voice.stop()
+                })
+            }
+            Text(
+                "Routing auf dem Handy: Valhalla und valhalla-mobile (MIT-Lizenz).",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Transitous asks for a visible link to its sources.
+            Text(
+                "Bus und Bahn: Transitous, online nur bei einer Verbindungssuche. Fahrplandaten: transitous.org/sources",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable {
+                    runCatching {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://transitous.org/sources/")))
+                    }
+                },
+            )
             Text(
                 "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+    }
+}
+
+/** Above the map while a route shows: destination, start and the way of travel; while navigating, the next turn. */
+@Composable
+private fun RouteTop(
+    to: Place,
+    fromName: String,
+    saved: List<SavedPlace>,
+    mode: Mode,
+    nav: NavState?,
+    onFromHere: () -> Unit,
+    onFromSaved: (SavedPlace) -> Unit,
+    onMode: (Mode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (nav != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    val next = nav.next
+                    if (nav.off) Text("Abseits der Route …", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
+                    Text(Geo.distanceText(nav.toNext), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(next?.instruction ?: "Ziel erreicht", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        } else {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Von: $fromName", style = MaterialTheme.typography.bodyMedium)
+                Text("Nach: ${to.title}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterChip(
+                    selected = fromName == "Mein Standort",
+                    onClick = onFromHere,
+                    label = { Text("Ab meinem Standort") },
+                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+            }
+            items(saved) { sp ->
+                FilterChip(
+                    selected = fromName == sp.name,
+                    onClick = { onFromSaved(sp) },
+                    label = { Text("Ab ${sp.name}") },
+                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+            }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(Mode.entries) { m ->
+                FilterChip(
+                    selected = mode == m,
+                    onClick = { onMode(m) },
+                    label = { Text(m.label) },
+                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                )
+            }
+        }
+        }
+    }
+}
+
+/** Below the map while a route shows: length and time, the turns or the connections, and the buttons. */
+@Composable
+private fun RouteCard(
+    route: Route?,
+    trips: List<Itinerary>,
+    trip: Int?,
+    busy: Boolean,
+    error: String?,
+    navigating: Boolean,
+    nav: NavState?,
+    voiceOn: Boolean,
+    onVoice: () -> Unit,
+    onTrip: (Int) -> Unit,
+    onGo: () -> Unit,
+    onStop: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (navigating && nav != null) {
+                Text("Noch ${Geo.distanceText(nav.left)}", style = MaterialTheme.typography.titleMedium)
+            } else if (route != null) {
+                Text(
+                    "${Geo.durationText(route.time)} · ${Geo.distanceText(route.length)}",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                LazyColumn(Modifier.heightIn(max = 200.dp)) {
+                    items(route.maneuvers) { m ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Text(m.instruction, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            if (m.length > 0) Text(Geo.distanceText(m.length), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            } else if (trips.isNotEmpty()) {
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(trips.size) { i ->
+                        val t = trips[i]
+                        Column(Modifier.fillMaxWidth().clickable { onTrip(i) }.padding(vertical = 8.dp)) {
+                            Text(
+                                "${t.start} – ${t.end} · ${Geo.durationText(t.seconds)} · ${if (t.transfers == 0) "direkt" else "${t.transfers}× umsteigen"}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (trip == i) FontWeight.Bold else FontWeight.Normal,
+                            )
+                            Text(
+                                t.legs.filter { !it.walk }.joinToString(" → ") { it.line.ifBlank { Transit.modeName(it.mode) } },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (trip == i) {
+                                for (l in t.legs) {
+                                    val what = if (l.walk) "${Transit.modeName(l.mode)} ${if (l.distance > 0) Geo.distanceText(l.distance) else ""}".trim()
+                                    else "${Transit.modeName(l.mode)} ${l.line}${if (l.headsign.isNotBlank()) " Richtung ${l.headsign}" else ""}"
+                                    val late = if (l.plannedStart.isNotBlank()) " (statt ${l.plannedStart})" else ""
+                                    val track = if (l.track.isNotBlank()) ", Gleis ${l.track}" else ""
+                                    Text("${l.start}$late ${l.from}$track", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                                    Text("   $what → ${l.to} (an ${l.end})", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Verbindungen: Transitous", style = MaterialTheme.typography.labelSmall)
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (navigating) {
+                    Button(onClick = onStop) { Text("Beenden") }
+                } else if (route != null) {
+                    Button(onClick = onGo) { Text("Los") }
+                }
+                OutlinedButton(onClick = onVoice) { Text(if (voiceOn) "Ansagen: an" else "Ansagen: aus") }
+                if (!navigating) OutlinedButton(onClick = onClose) { Text("Schließen") }
+            }
         }
     }
 }

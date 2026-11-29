@@ -33,6 +33,11 @@ object Prefs {
 
     fun setAlwaysLocate(context: Context, on: Boolean) = prefs(context).edit().putBoolean("always_locate", on).apply()
 
+    /** Spoken directions while navigating; on by default. */
+    fun voice(context: Context): Boolean = prefs(context).getBoolean("voice", true)
+
+    fun setVoice(context: Context, on: Boolean) = prefs(context).edit().putBoolean("voice", on).apply()
+
     /** The places the user saved: buttons that go there without locating. */
     fun places(context: Context): List<SavedPlace> {
         val text = prefs(context).getString("saved_places", "[]") ?: "[]"
