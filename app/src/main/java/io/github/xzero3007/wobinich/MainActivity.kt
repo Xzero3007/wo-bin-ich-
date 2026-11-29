@@ -582,6 +582,15 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                             val mark = if (f.name in region.upToDate) "✓ aktuell" else "neu"
                             Text("${Packages.label(f.name)}: ${Packages.mb(f.size)} · $mark", style = MaterialTheme.typography.bodySmall)
                         }
+                        for (src in region.sources) {
+                            Text(
+                                "${src.name}${if (src.by.isNotBlank()) " · ${src.by}" else ""} · ${src.licence}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (region.attribution.isNotBlank()) {
+                            Text(region.attribution, style = MaterialTheme.typography.bodySmall)
+                        }
                         Spacer(Modifier.height(4.dp))
                         val active = Prefs.region(context) == region.id
                         if (region.complete) {
@@ -600,6 +609,14 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             }
             Text(
                 "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Version and the credits the data needs; not on the map itself.
+            val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
+            Spacer(Modifier.height(8.dp))
+            Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Schrift Noto Sans: SIL Open Font License 1.1. Quellcode: GPL-3.0, github.com/Xzero3007/wo-bin-ich-",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
