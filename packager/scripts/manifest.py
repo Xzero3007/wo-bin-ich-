@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 
@@ -50,8 +51,17 @@ def main(region):
             n: {"size": os.path.getsize(os.path.join(dst, n)), "sha256": sha256(os.path.join(dst, n))}
             for n in FILES
         },
-        "attribution": "© OpenStreetMap contributors, ODbL",
     }
+    # Credits and licences of every source the files were built from, for
+    # the app's package screen (the map itself shows none of it).
+    db = sqlite3.connect(f"file:{dst}/search.sqlite?mode=ro", uri=True)
+    meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+    db.close()
+    manifest["regions"][region]["attribution"] = meta.get("attribution", "© OpenStreetMap contributors, ODbL")
+    if "sources" in meta:
+        manifest["regions"][region]["sources"] = json.loads(meta["sources"])
+    if os.path.isfile(os.path.join(dst, "addresses.json")):
+        manifest["regions"][region]["address_report"] = f"{region}/addresses.json"
     with open(path + ".part", "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     os.replace(path + ".part", path)

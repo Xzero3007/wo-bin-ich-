@@ -1,0 +1,32 @@
+{
+  "osm": {
+    "name": "OpenStreetMap",
+    "by": "OpenStreetMap contributors",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "url": "https://www.openstreetmap.org/copyright",
+    "attribution": "© OpenStreetMap contributors, ODbL"
+  },
+  "nrw-gebref": {
+    "name": "Gebäudereferenzen NRW (house coordinates)",
+    "by": "Land NRW",
+    "licence": "Datenlizenz Deutschland – Zero – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/zero-2-0",
+    "url": "https://www.opengeodata.nrw.de/produkte/geobasis/lk/akt/gebref_txt/",
+    "download": "https://www.opengeodata.nrw.de/produkte/geobasis/lk/akt/gebref_txt/gebref_EPSG25832_ASCII.zip",
+    "file": "nrw-gebref.zip",
+    "format": "nrw-gebref",
+    "attribution": "Addresses NRW: Land NRW, Datenlizenz Deutschland – Zero – Version 2.0"
+  },
+  "koeln-adressen": {
+    "name": "Adressen Köln",
+    "by": "Stadt Köln",
+    "licence": "Datenlizenz Deutschland – Zero – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/zero-2-0",
+    "url": "https://www.offenedaten-koeln.de/dataset/adressen-koeln",
+    "download": "https://www.offenedaten-koeln.de/sites/default/files/uploaded_resources/Adresse_0.zip",
+    "file": "koeln-adressen.zip",
+    "format": "koeln-adressen",
+    "attribution": "Addresses Köln: Stadt Köln, Datenlizenz Deutschland – Zero – Version 2.0"
+  }
+}
