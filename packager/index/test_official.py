@@ -38,7 +38,7 @@ class Merging(unittest.TestCase):
         merge.add(address("Venloer Str.", "14", "Köln", 50.9413, 6.9371))   # known
         merge.add(address("Venloer Str.", "15", "Köln", 50.9414, 6.9369))   # only a shop had it
         merge.add(address("Venloer Str.", "15", "Köln", 50.9414, 6.9369))   # second building
-        merge.add(address("Venloer Str.", "14", "Pulheim", 50.9415, 6.9372))  # other town
+        merge.add(address("Venloer Str.", "14", "Pulheim", 50.9425, 6.9395))  # other town, 200 m
         merge.add(address("Venloer Str.", "15", "Wegberg", 51.14, 6.27))     # far away
         added = [r for r in rows[3:]]
         self.assertEqual(len(added), 3)
@@ -48,6 +48,16 @@ class Merging(unittest.TestCase):
         self.assertEqual(report["in_both"], 1)
         self.assertEqual(report["added_from_official"], 3)
         self.assertEqual(report["only_in_osm"], 1)
+
+    def test_village_and_municipality(self):
+        # OSM names the village, the official list the municipality: one address.
+        rows = [("address", None, None, "Kiefernweg", "5", None, "Vienau", 52.66, 11.38)]
+        merge = official.Merge(rows)
+        merge.add(address("Kiefernweg", "5", "Kalbe (Milde)", 52.6601, 11.3801))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(official.municipality("Kalbe (Milde), Stadt"), "Kalbe (Milde)")
+        self.assertEqual(official.municipality("Wittenberg, Lutherstadt"), "Lutherstadt Wittenberg")
+        self.assertEqual(official.town_key("Oschersleben (Bode)"), official.town_key("Oschersleben"))
 
     def test_later_list_sees_earlier(self):
         rows = []
@@ -89,6 +99,24 @@ class HkDe(unittest.TestCase):
         self.assertEqual(rows[0]["postcode"], None)
         self.assertEqual(rows[0]["city"], "Berlin")
         self.assertEqual(rows[0]["street"], "Pauline-Staegemann-Straße")
+
+
+class OgcGaz(unittest.TestCase):
+    def test_line(self):
+        import gzip
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".jsonl.gz") as f:
+            with gzip.open(f.name, "wt", encoding="utf-8") as g:
+                g.write(json.dumps({"id": "DEBBAL52", "strassenname": "Am Doll", "hnr": "8", "adz": "A",
+                                    "post_plz": "03042", "post_ortsname": "Cottbus",
+                                    "gemeindename": "Cottbus", "lat": 51.76, "lon": 14.35}) + "\n")
+                g.write(json.dumps({"id": "x", "strassenname": "", "hnr": "1", "lat": 0, "lon": 0}) + "\n")
+            rows = list(official.read_ogc_gaz(f.name, {}))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["number"], "8A")
+        self.assertEqual(rows[0]["postcode"], "03042")
+        self.assertEqual(rows[0]["city"], "Cottbus")
 
 
 if __name__ == "__main__":

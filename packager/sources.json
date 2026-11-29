@@ -72,5 +72,82 @@
     "file": "bw-hk.zip",
     "format": "hk-de",
     "attribution": "Addresses Baden-Württemberg: Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0"
+  },
+  "brandenburg-hk": {
+    "name": "Georeferenzierte Adresse Land Brandenburg",
+    "by": "Landesvermessung und Geobasisinformation Brandenburg (LGB)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://ogc-api.geobasis-bb.de/datasets/gaz/",
+    "download": "https://ogc-api.geobasis-bb.de/datasets/gaz/collections/Hauskoordinaten/items",
+    "kind": "ogc-api",
+    "query": {
+      "landschluessel": "12"
+    },
+    "file": "brandenburg-hk.jsonl.gz",
+    "format": "ogc-gaz",
+    "attribution": "Georeferenzierte Adresse Land Brandenburg, Hauskoordinaten © GeoBasis-DE/LGB, dl-de/by-2-0 (Daten geändert)"
+  },
+  "berlin-gaz": {
+    "name": "Hauskoordinaten Berlin (with postcodes, LGB gazetteer)",
+    "by": "Geoportal Berlin, through Landesvermessung und Geobasisinformation Brandenburg (LGB)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://ogc-api.geobasis-bb.de/datasets/gaz/",
+    "download": "https://ogc-api.geobasis-bb.de/datasets/gaz/collections/Hauskoordinaten/items",
+    "kind": "ogc-api",
+    "query": {
+      "landschluessel": "11"
+    },
+    "file": "berlin-gaz.jsonl.gz",
+    "format": "ogc-gaz",
+    "attribution": "Addresses Berlin: © Geoportal Berlin / Amtliche Hauskoordinaten, through © GeoBasis-DE/LGB, dl-de/by-2-0 (Daten geändert)"
+  },
+  "sachsen-anhalt-hk": {
+    "name": "Gebäudereferenzen Sachsen-Anhalt",
+    "by": "Landesamt für Vermessung und Geoinformation Sachsen-Anhalt (LVermGeo)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://www.geodatenportal.sachsen-anhalt.de/gfds/de/gdp-open-data.html",
+    "download": "https://www.geodatenportal.sachsen-anhalt.de/gfds/datei/anzeigen/id/258997,501/gebaeudereferenzen.zip",
+    "file": "sachsen-anhalt-hk.zip",
+    "format": "hk-de",
+    "attribution": "Gebäudereferenzen Sachsen-Anhalt: © GeoBasis-DE / LVermGeo ST, dl-de/by-2-0 (Daten bearbeitet)"
+  },
+  "saarland-hk": {
+    "name": "Hauskoordinaten Saarland",
+    "by": "Landesamt für Vermessung, Geoinformation und Landentwicklung Saarland (LVGL)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://geoportal.saarland.de/spatial-objects/416",
+    "download": "https://geoportal.saarland.de/spatial-objects/416/collections/GDI_ALKIS_Gebaeude:Hauskoordinaten/items",
+    "kind": "ogc-api",
+    "page": 2500,
+    "fields": {
+      "id": "OI",
+      "strassenschluessel": "SSS",
+      "strassenname": "STN",
+      "hnr": "HNR",
+      "adz": "ADZ",
+      "post_plz": "PLZ",
+      "post_ortsname": "ONM",
+      "gemeindeschluessel": "GMD"
+    },
+    "file": "saarland-hk.jsonl.gz",
+    "format": "ogc-gaz",
+    "attribution": "Hauskoordinaten Saarland: © GeoBasis DE/LVGL-SL ({year}), dl-de/by-2-0 (Daten bearbeitet)"
+  },
+  "hamburg-hk": {
+    "name": "ALKIS Adressen Hamburg",
+    "by": "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)",
+    "licence": "Datenlizenz Deutschland – Namensnennung – Version 2.0",
+    "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+    "url": "https://suche.transparenz.hamburg.de/dataset?q=ALKIS+Adressen+Hamburg",
+    "kind": "ckan",
+    "ckan_search": "https://suche.transparenz.hamburg.de/api/3/action/package_search?rows=5&sort=metadata_modified%20desc&q=title:%22ALKIS%20Adressen%20Hamburg%22",
+    "resource_match": "alkis_adressen_hh_(\\d{4}-\\d{2}-\\d{2})_[^/]*\\.zip$",
+    "file": "hamburg-hk.zip",
+    "format": "hamburg-gml",
+    "attribution": "ALKIS Adressen Hamburg: Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV), dl-de/by-2-0 (Daten bearbeitet)"
   }
 }

@@ -21,11 +21,14 @@ an earlier list brought counts as known for the later ones.
 Sources are described in sources.json; each has a reader below.
 """
 
+import gzip
 import io
+import json
 import math
 import os
 import re
 import struct
+import xml.etree.ElementTree as ET
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +37,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # official one is the same address. Two streets of the same name in one
 # region (Hauptstraße in two towns) lie further apart.
 SAME_ADDRESS_M = 250
+# Closer than this, a town named otherwise is still the same address (OSM
+# often names the village, the official list the municipality).
+SAME_ADDRESS_OTHER_TOWN_M = 60
 # Postcode from OpenStreetMap addresses on the same street within this
 # distance; all of the nearest ones must agree.
 POSTCODE_M = 400
@@ -108,6 +114,24 @@ def number_keys(number):
     return keys
 
 
+def cell(lat, lon):
+    """A grid cell of 0.01° (about 1.1 km by 0.65 km in Germany): larger than
+    the distances compared, so an address and its neighbours lie in the
+    same or the next cells. Keeps 'Dorfstraße 1' from being compared with
+    every Dorfstraße 1 of a state."""
+    return (math.floor(lat * 100), math.floor(lon * 100))
+
+
+def near_cells(lat, lon):
+    y, x = cell(lat, lon)
+    return [(y + dy, x + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+
+
+def town_key(name):
+    """'Oschersleben (Bode), Stadt' and 'Oschersleben' are one town."""
+    return re.split(r"[,(/]", name or "")[0].strip().casefold()
+
+
 def metres(lat1, lon1, lat2, lon2):
     x = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
     y = math.radians(lat2 - lat1)
@@ -156,7 +180,7 @@ def read_nrw_gebref(path, wanted):
                 yield {
                     "street": street,
                     "number": f[15] + f[16],
-                    "city": f[10],
+                    "city": municipality(f[10]),
                     "lat": lat,
                     "lon": lon,
                     "key": f[1],
@@ -171,6 +195,20 @@ HK_DE_COLUMNS = ["nba", "oid", "qua", "landschl", "land", "regbezschl", "regbez"
                  "str", "hnr", "adz", "zone", "ostwert", "nordwert", "postplz",
                  "postonm", "postonmzus", "postott"]
 _GMD_PREFIX = re.compile(r"^(Stadt|Gemeinde|Markt|Flecken|Hansestadt|Kreisstadt|Große Kreisstadt) ")
+# 'Oschersleben (Bode), Stadt' -> 'Oschersleben (Bode)';
+# 'Wittenberg, Lutherstadt' -> 'Lutherstadt Wittenberg'.
+_GMD_SUFFIX = re.compile(r"^(.*), (Stadt|Gemeinde|Markt|Flecken|Kreisstadt|Landeshauptstadt|"
+                         r"Hansestadt|Lutherstadt|Universitätsstadt|Wissenschaftsstadt)$")
+
+
+def municipality(name):
+    name = _GMD_PREFIX.sub("", name or "")
+    m = _GMD_SUFFIX.match(name)
+    if not m:
+        return name
+    if m.group(2) in ("Hansestadt", "Lutherstadt"):
+        return f"{m.group(2)} {m.group(1)}"
+    return m.group(1)
 
 
 def read_hk_de(path, wanted):
@@ -199,7 +237,7 @@ def read_hk_de(path, wanted):
                     lat, lon = utm_to_latlon(float(r["ostwert"]), float(r["nordwert"]), int(r["zone"]))
                 except (KeyError, ValueError):
                     continue
-                city = city_fixed or r.get("postonm") or _GMD_PREFIX.sub("", r.get("gmd", ""))
+                city = city_fixed or r.get("postonm") or municipality(r.get("gmd", ""))
                 yield {
                     "street": r["str"],
                     "number": r["hnr"] + r.get("adz", ""),
@@ -212,6 +250,51 @@ def read_hk_de(path, wanted):
                     "same": tuple(r.get(k, "") for k in ("landschl", "regbezschl", "kreisschl", "gmdschl",
                                                          "strschl", "str", "hnr", "adz")),
                 }
+
+
+def read_ogc_gaz(path, wanted):
+    """Reads an address list asked from an OGC API (Brandenburg's gazetteer,
+    which also holds Berlin): one JSON line per address, as fetch.py keeps
+    it, coordinates already in WGS84."""
+    city_fixed = wanted.get("city")
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if not r.get("strassenname") or not r.get("hnr"):
+                continue
+            yield {"street": r["strassenname"], "number": r["hnr"] + r.get("adz", ""),
+                   "city": city_fixed or r.get("post_ortsname") or municipality(r.get("gemeindename", "")),
+                   "postcode": r.get("post_plz") or None, "lat": r["lat"], "lon": r["lon"],
+                   "key": r.get("id"),
+                   "same": (r.get("gemeindeschluessel", ""), r.get("strassenschluessel", ""),
+                            r["strassenname"], r["hnr"], r.get("adz", ""))}
+
+
+def read_hamburg_gml(path, wanted):
+    """ALKIS Adressen Hamburg: a zip with one GML (FME) file, a feature per
+    address with street key and name, number, suffix, postcode, town and a
+    point in EPSG:25832."""
+    with zipfile.ZipFile(path) as z:
+        name = next(n for n in z.namelist() if n.lower().endswith(".gml"))
+        with z.open(name) as raw:
+            for _, el in ET.iterparse(raw):
+                if not el.tag.endswith("}adressen"):
+                    continue
+                v = {c.tag.split("}")[1]: (c.text or "").strip() for c in el}
+                pos = el.find(".//{http://www.opengis.net/gml}pos")
+                pos = pos.text if pos is not None else None
+                key = el.get("{http://www.opengis.net/gml}id")
+                el.clear()
+                if not v.get("strname") or not v.get("hausnr") or pos is None:
+                    continue
+                east, north = (float(x) for x in pos.split()[:2])
+                lat, lon = utm_to_latlon(east, north, 32)
+                number = v["hausnr"] + v.get("zusatz", "")
+                yield {"street": v["strname"], "number": number,
+                       "city": wanted.get("city") or v.get("portsname") or "Hamburg",
+                       "postcode": v.get("plz") or None, "lat": lat, "lon": lon,
+                       "key": key,
+                       "same": (v.get("strasse", ""), v["strname"], number)}
 
 
 def _dbf_records(raw):
@@ -263,7 +346,8 @@ def read_koeln_adressen(path, wanted):
 
 
 READERS = {"nrw-gebref": read_nrw_gebref, "koeln-adressen": read_koeln_adressen,
-           "hk-de": read_hk_de}
+           "hk-de": read_hk_de, "ogc-gaz": read_ogc_gaz,
+           "hamburg-gml": read_hamburg_gml}
 
 
 def read_source(source, path, wanted):
@@ -286,13 +370,13 @@ class Merge:
 
     def __init__(self, rows):
         self.rows = rows
-        # (street key, number key) -> [row index] for OSM address rows.
+        # (street key, number key, cell) -> [row index] for address rows.
         self.osm = {}
         # street key -> {spelling: count}, OSM's street names (also from
         # streets themselves, so a street without OSM addresses still gets
         # OpenStreetMap's spelling).
         self.spelling = {}
-        # street key -> [(lat, lon, postcode)] of OSM addresses with a postcode.
+        # (street key, cell) -> [(lat, lon, postcode)] of addresses with a postcode.
         self.postcodes = {}
         for i, r in enumerate(rows):
             if r[0] == "street" and r[1]:
@@ -301,10 +385,11 @@ class Merge:
                 continue
             sk = street_key(r[3])
             self._spell(r[3])
+            c = cell(r[7], r[8])
             for nk in number_keys(r[4]):
-                self.osm.setdefault((sk, nk), []).append(i)
+                self.osm.setdefault((sk, nk, c), []).append(i)
             if r[5]:
-                self.postcodes.setdefault(sk, []).append((r[7], r[8], r[5]))
+                self.postcodes.setdefault((sk, c), []).append((r[7], r[8], r[5]))
         self.osm_total = sum(1 for r in rows if r[0] == "address")
         self.osm_rows = len(rows)
         self.matched_osm = set()
@@ -325,7 +410,8 @@ class Merge:
         return expand_street(official)
 
     def postcode_near(self, sk, lat, lon):
-        near = [(metres(lat, lon, a, b), pc) for a, b, pc in self.postcodes.get(sk, ())]
+        near = [(metres(lat, lon, a, b), pc) for c in near_cells(lat, lon)
+                for a, b, pc in self.postcodes.get((sk, c), ())]
         near = sorted(n for n in near if n[0] <= POSTCODE_M)[:3]
         codes = {pc for _, pc in near}
         return codes.pop() if len(codes) == 1 else None
@@ -337,13 +423,14 @@ class Merge:
         sk = street_key(a["street"])
         nk = re.sub(r"\s+", "", a["number"].lower())
         town = self.towns.setdefault(a["city"], [0, 0])
-        for i in self.osm.get((sk, nk), ()):
+        for i in (i for c in near_cells(a["lat"], a["lon"]) for i in self.osm.get((sk, nk, c), ())):
             r = self.rows[i]
             # A town OpenStreetMap names otherwise is another address (a
             # street that goes on over a town border).
-            if r[6] and r[6] != a["city"]:
+            far = metres(r[7], r[8], a["lat"], a["lon"])
+            if r[6] and town_key(r[6]) != town_key(a["city"]) and far > SAME_ADDRESS_OTHER_TOWN_M:
                 continue
-            if metres(r[7], r[8], a["lat"], a["lon"]) <= SAME_ADDRESS_M:
+            if far <= SAME_ADDRESS_M:
                 if i < self.osm_rows and i not in self.matched_osm:
                     self.stats["both"] += 1
                     town[0] += 1
@@ -366,9 +453,10 @@ class Merge:
             self.stats["postcode_from_osm" if postcode else "postcode_unknown"] += 1
         row = ("address", None, None, street, a["number"], postcode, a["city"], a["lat"], a["lon"])
         # Later lists (a state's after a city's) see this one as known.
-        self.osm.setdefault((sk, nk), []).append(len(self.rows))
+        c = cell(a["lat"], a["lon"])
+        self.osm.setdefault((sk, nk, c), []).append(len(self.rows))
         if postcode:
-            self.postcodes.setdefault(sk, []).append((a["lat"], a["lon"], postcode))
+            self.postcodes.setdefault((sk, c), []).append((a["lat"], a["lon"], postcode))
         self.rows.append(row)
         self.stats["added"] += 1
         town[0] += 1
