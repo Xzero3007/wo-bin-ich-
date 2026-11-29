@@ -34,14 +34,20 @@ sealed class Fix {
  */
 object Locate {
     private const val RECENT_MS = 2 * 60 * 1000L
-    private const val FAIR_MS = 8 * 1000L
-    private const val TIMEOUT_MS = 45 * 1000L
+    /** A known position up to this old is shown at once while the new one is searched. */
+    private const val SHOWN_MS = 30 * 60 * 1000L
+    private const val FAIR_MS = 5 * 1000L
+    private const val TIMEOUT_MS = 30 * 1000L
 
     private fun age(location: Location) =
         (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
 
+    /**
+     * [quick] gets the best position of the last half hour at once (so the map
+     * moves now); [done] gets the final answer, a newer position when one comes.
+     */
     @SuppressLint("MissingPermission") // the caller asks for the permission first
-    fun once(context: Context, done: (Fix) -> Unit) {
+    fun once(context: Context, quick: (Location) -> Unit = {}, done: (Fix) -> Unit) {
         val lm = context.getSystemService(LocationManager::class.java) ?: return done(Fix.Off)
         if (!lm.isLocationEnabled) return done(Fix.Off)
         val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -53,6 +59,7 @@ object Locate {
         known.filter { age(it) < RECENT_MS && it.accuracy <= 100f }
             .minByOrNull { it.accuracy }
             ?.let { return done(Fix.Found(it)) }
+        known.filter { age(it) < SHOWN_MS }.minByOrNull { it.accuracy }?.let(quick)
 
         val main = Handler(Looper.getMainLooper())
         val started = SystemClock.elapsedRealtime()
@@ -99,5 +106,35 @@ object Locate {
         if (listeners.isEmpty()) return fallback()
         main.postDelayed({ best?.takeIf { it.accuracy <= 100f }?.let { finish(Fix.Found(it)) } }, FAIR_MS)
         main.postDelayed({ fallback() }, TIMEOUT_MS)
+    }
+}
+
+/**
+ * "Always locate" (setting): while the app is open, the position follows
+ * every 10 s, and stops when the app goes to the background. Nothing runs
+ * when the setting is off.
+ */
+object Follow {
+    private var listener: LocationListener? = null
+
+    @SuppressLint("MissingPermission") // started only with the permission granted
+    fun start(context: Context, onLocation: (Location) -> Unit) {
+        if (listener != null) return
+        val lm = context.getSystemService(LocationManager::class.java) ?: return
+        val l = object : LocationListener {
+            override fun onLocationChanged(location: Location) = onLocation(location)
+            override fun onProviderDisabled(provider: String) {}
+            override fun onProviderEnabled(provider: String) {}
+        }
+        for (provider in lm.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }) {
+            runCatching { lm.requestLocationUpdates(provider, 10_000L, 5f, l, Looper.getMainLooper()) }
+        }
+        listener = l
+    }
+
+    fun stop(context: Context) {
+        val l = listener ?: return
+        listener = null
+        context.getSystemService(LocationManager::class.java)?.removeUpdates(l)
     }
 }
