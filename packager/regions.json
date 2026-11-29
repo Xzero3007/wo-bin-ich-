@@ -19,6 +19,10 @@
     "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf",
     "addresses": [
       {
+        "source": "berlin-gaz",
+        "city": "Berlin"
+      },
+      {
         "source": "berlin-hk",
         "city": "Berlin"
       }
@@ -42,7 +46,12 @@
   "brandenburg": {
     "name": "Brandenburg",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/brandenburg-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/brandenburg-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "brandenburg-hk"
+      }
+    ]
   },
   "bremen": {
     "name": "Bremen",
@@ -52,7 +61,12 @@
   "hamburg": {
     "name": "Hamburg",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/hamburg-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/hamburg-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "hamburg-hk"
+      }
+    ]
   },
   "hessen": {
     "name": "Hessen",
@@ -92,7 +106,12 @@
   "saarland": {
     "name": "Saarland",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/saarland-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/saarland-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "saarland-hk"
+      }
+    ]
   },
   "sachsen": {
     "name": "Sachsen",
@@ -107,7 +126,12 @@
   "sachsen-anhalt": {
     "name": "Sachsen-Anhalt",
     "level": "state",
-    "osm": "https://download.geofabrik.de/europe/germany/sachsen-anhalt-latest.osm.pbf"
+    "osm": "https://download.geofabrik.de/europe/germany/sachsen-anhalt-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "sachsen-anhalt-hk"
+      }
+    ]
   },
   "schleswig-holstein": {
     "name": "Schleswig-Holstein",
@@ -128,6 +152,10 @@
         "source": "nrw-gebref"
       },
       {
+        "source": "berlin-gaz",
+        "city": "Berlin"
+      },
+      {
         "source": "berlin-hk",
         "city": "Berlin"
       },
@@ -139,6 +167,18 @@
       },
       {
         "source": "bw-hk"
+      },
+      {
+        "source": "brandenburg-hk"
+      },
+      {
+        "source": "sachsen-anhalt-hk"
+      },
+      {
+        "source": "saarland-hk"
+      },
+      {
+        "source": "hamburg-hk"
       }
     ]
   }

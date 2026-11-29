@@ -118,20 +118,27 @@ states to publish addresses openly. As checked in November 2026:
 | Nordrhein-Westfalen | yes, Gebäudereferenzen, dl-de/zero-2.0 | yes (`nrw-gebref`) |
 | Köln (city) | yes, Adressen Köln with postcodes, dl-de/zero-2.0 | yes (`koeln-adressen`) |
 | Baden-Württemberg | yes, LGL, dl-de/by-2.0 (no postcodes) | yes (`bw-hk`, region `baden-wuerttemberg`) |
-| Berlin | yes, dl-de/zero-2.0 (no postcodes) | yes (`berlin-hk`, region `berlin`) |
-| Brandenburg | yes (download) | next |
+| Berlin | yes, LGB gazetteer with postcodes (dl-de/by-2.0), then the Senate's list (dl-de/zero-2.0) | yes (`berlin-gaz`, `berlin-hk`, region `berlin`) |
+| Brandenburg | yes, LGB gazetteer (OGC API), dl-de/by-2.0, with postcodes | yes (`brandenburg-hk`, region `brandenburg`) |
+| Hamburg | yes, ALKIS Adressen (GML) in the Transparenzportal, dl-de/by-2.0, with postcodes | yes (`hamburg-hk`, region `hamburg`) |
 | Hessen | only through the gds.hessen.de shop (cart), no direct link | no |
 | Rheinland-Pfalz | yes, LVermGeo, dl-de/by-2.0 | yes (`rlp-hk`, region `rheinland-pfalz`) |
+| Saarland | yes, LVGL (OGC API), dl-de/by-2.0, with postcodes | yes (`saarland-hk`, region `saarland`) |
 | Sachsen | yes, GeoSN, dl-de/by-2.0, with postcodes | yes (`sachsen-hk`, region `sachsen`) |
-| Sachsen-Anhalt | listed as open data, text file | to check |
+| Sachsen-Anhalt | yes, Gebäudereferenzen, dl-de/by-2.0 (no postcodes) | yes (`sachsen-anhalt-hk`, region `sachsen-anhalt`) |
 | Schleswig-Holstein | only a WFS (GML, CC BY 4.0), no file download | no |
-| Thüringen | ASCII download listed, licence not stated | to check |
-| Bayern | download free under the fee list, licence to check | to check |
-| Bremen | open data since June 2024 | to check |
-| Hamburg, Mecklenburg-Vorpommern, Saarland | only web services (WFS) found | to check |
-| Niedersachsen | not in its open data yet (only via ZSHH) | to check |
+| Thüringen | only an INSPIRE GML from April 2023 (CC BY 4.0); the current text file is not reachable | no |
+| Bayern | not in the open data portal (sold through the ZSHH) | no |
+| Bremen | CC BY 4.0 since June 2024, but no download address found | no |
+| Mecklenburg-Vorpommern | only an INSPIRE WFS found | no |
+| Niedersachsen | not in OpenGeoData.NI | no |
 
-The nationwide set (HK-DE, BKG/ZSHH) is not open. Each further state
+Lists asked page by page from an OGC API (`"kind": "ogc-api"`) are kept
+for 20 days before they are asked again; Brandenburg takes about 20
+minutes. Hamburg's file carries its date in its name, so the packager asks
+the portal (`"kind": "ckan"`) for the newest one.
+
+The nationwide set (HK-DE, BKG/ZSHH) is not open: as checked in November 2026 it is still only for authorities. Each further state
 needs its file's host allowed for the build, its format read in
 `index/official.py` and its licence checked; then a region (a city, a
 state or all of Germany) lists it. Until then such a region still gets
