@@ -1,6 +1,7 @@
 {
   "koeln": {
     "name": "Köln (Regierungsbezirk)",
+    "level": "region",
     "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/koeln-regbez-latest.osm.pbf",
     "addresses": [
       {
@@ -14,6 +15,7 @@
   },
   "berlin": {
     "name": "Berlin",
+    "level": "city",
     "osm": "https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf"
   }
 }

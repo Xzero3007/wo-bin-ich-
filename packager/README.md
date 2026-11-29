@@ -18,6 +18,23 @@ publishes them openly, its official address lists (`sources.json`); each is
 downloaded again only when it changed. Regions are listed in
 `regions.json` (Köln, Berlin), with the address lists that cover them.
 
+Each region has a `level`: `city`, `region`, `state` or `country`. The app
+lists its packages grouped by it (cities first, all of Germany last), and a
+package that is not shown can be deleted from the phone after a larger one
+is loaded. A state or Germany is one more entry, for example:
+
+```json
+"nrw": {
+  "name": "Nordrhein-Westfalen",
+  "level": "state",
+  "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen-latest.osm.pbf",
+  "addresses": [{"source": "nrw-gebref"}]
+}
+```
+
+Larger levels take far longer and need more memory and disk on the server:
+Germany's routing build wants about 16 GB of RAM and 100 GB of free disk.
+
 ## Use
 
 Needs only Docker (on Unraid: built in, no Compose plugin needed).

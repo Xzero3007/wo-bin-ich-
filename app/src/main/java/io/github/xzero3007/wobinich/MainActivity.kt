@@ -78,6 +78,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -417,8 +418,13 @@ private fun App(
     var nav by remember { mutableStateOf<NavState?>(null) }
     var voiceOn by remember { mutableStateOf(Prefs.voice(context)) }
     var navigator by remember { mutableStateOf<Navigator?>(null) }
+    // Naming a place: a new one before it is saved, or a saved one renamed.
+    var naming by remember { mutableStateOf<SavedPlace?>(null) }
+    var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
+    // Places renamed or removed in settings show on the buttons at once.
+    LaunchedEffect(showPackages) { if (!showPackages) saved = Prefs.places(context) }
 
     // Searches run on the phone's search package, a moment after typing stops.
     LaunchedEffect(query, category, state.revision, city) {
@@ -780,9 +786,14 @@ private fun App(
                             Button(onClick = { startRoute(p) }) { Text("Route") }
                             if (p.kind != "saved" && saved.none { Search.metres(it.lat, it.lon, p.lat, p.lon) < 5 }) {
                                 OutlinedButton(onClick = {
-                                    Prefs.addPlace(context, SavedPlace(p.title, p.lat, p.lon))
-                                    saved = Prefs.places(context)
+                                    namingNew = true
+                                    naming = SavedPlace(p.title, p.lat, p.lon)
                                 }) { Text("Merken") }
+                            }
+                            if (p.kind == "saved") {
+                                saved.firstOrNull { it.lat == p.lat && it.lon == p.lon }?.let { sp ->
+                                    OutlinedButton(onClick = { namingNew = false; naming = sp }) { Text("Umbenennen") }
+                                }
                             }
                             if (results.size > 1) {
                                 OutlinedButton(onClick = {
@@ -795,6 +806,25 @@ private fun App(
                     }
                 }
             }
+        }
+
+        naming?.let { sp ->
+            NameDialog(
+                title = if (namingNew) "Ort merken" else "Ort umbenennen",
+                initial = sp.name,
+                onDismiss = { naming = null },
+                onDone = { name ->
+                    if (namingNew) {
+                        Prefs.addPlace(context, sp.copy(name = name))
+                    } else {
+                        Prefs.renamePlace(context, sp, name)
+                        selected?.takeIf { it.kind == "saved" && it.lat == sp.lat && it.lon == sp.lon }
+                            ?.let { selected = it.copy(name = name) }
+                    }
+                    saved = Prefs.places(context)
+                    naming = null
+                },
+            )
         }
 
         if (pickCity) {
@@ -924,7 +954,14 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             if (state.status.isNotEmpty()) Text(state.status)
             state.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
 
-            for (region in state.regions) {
+            // Grouped by size: cities first, then regions, states and all of Germany.
+            val known = Packages.LEVELS.map { it.first }
+            val groups = Packages.LEVELS.map { (lvl, heading) -> heading to state.regions.filter { it.level == lvl } } +
+                listOf("Weitere" to state.regions.filter { it.level !in known })
+            for ((heading, regions) in groups) {
+            if (regions.isEmpty()) continue
+            if (state.regions.map { it.level }.distinct().size > 1) Text(heading, style = MaterialTheme.typography.titleMedium)
+            for (region in regions) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(region.name, style = MaterialTheme.typography.titleMedium)
@@ -955,8 +992,15 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
                                 Text(if (region.upToDate.isEmpty()) "Laden" else "Aktualisieren")
                             }
                         }
+                        if (!active && Packages.onPhone(context, region.id)) {
+                            var sure by remember(region.id) { mutableStateOf(false) }
+                            TextButton(enabled = !state.busy, onClick = {
+                                if (sure) Packages.remove(context, region.id) else sure = true
+                            }) { Text(if (sure) "Wirklich löschen?" else "Vom Handy löschen") }
+                        }
                     }
                 }
+            }
             }
             Text(
                 "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles.",
@@ -967,16 +1011,26 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text("Wo bin ich? Version $version", style = MaterialTheme.typography.bodySmall)
             val places = remember { mutableStateListOf<SavedPlace>().apply { addAll(Prefs.places(context)) } }
+            var renaming by remember { mutableStateOf<SavedPlace?>(null) }
             if (places.isNotEmpty()) {
                 Text("Meine Orte", style = MaterialTheme.typography.titleMedium)
                 for (sp in places.toList()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(sp.name, Modifier.weight(1f))
+                        TextButton(onClick = { renaming = sp }) { Text("Umbenennen") }
                         TextButton(onClick = {
                             Prefs.removePlace(context, sp)
                             places.remove(sp)
                         }) { Text("Entfernen") }
                     }
+                }
+            }
+            renaming?.let { sp ->
+                NameDialog(title = "Ort umbenennen", initial = sp.name, onDismiss = { renaming = null }) { name ->
+                    Prefs.renamePlace(context, sp, name)
+                    places.clear()
+                    places.addAll(Prefs.places(context))
+                    renaming = null
                 }
             }
             var always by remember { mutableStateOf(Prefs.alwaysLocate(context)) }
@@ -1161,4 +1215,31 @@ private fun RouteCard(
             }
         }
     }
+}
+
+/** Asks for a place's name; the keyboard opens with the old name selected. */
+@Composable
+private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Name, z. B. Zuhause") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (text.text.isNotBlank()) onDone(text.text.trim()) }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = text.text.isNotBlank(), onClick = { onDone(text.text.trim()) }) { Text("Speichern") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
 }
