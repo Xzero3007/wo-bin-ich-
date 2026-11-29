@@ -26,6 +26,7 @@ valhalla_build_config \
   --mjolnir-tile-dir "$work/tiles" \
   --mjolnir-tile-extract "$work/tiles.tar" \
   --mjolnir-admin "$work/admins.sqlite" \
+  --mjolnir-concurrency "${CPUS:-2}" \
   > "$work/valhalla.json"
 quiet "borders" valhalla_build_admins -c "$work/valhalla.json" "/data/work/$region.osm.pbf"
 quiet "roads and paths" valhalla_build_tiles -c "$work/valhalla.json" "/data/work/$region.osm.pbf"
