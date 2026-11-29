@@ -27,6 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FloatingActionButton
@@ -49,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
@@ -293,12 +299,15 @@ private fun App(
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
     var searched by remember { mutableStateOf(false) }
+    // Addresses and streets are searched only around this town.
+    var city by remember { mutableStateOf(Prefs.city(context)) }
+    var pickCity by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
 
     // Searches run on the phone's search package, a moment after typing stops.
-    LaunchedEffect(query, category, state.revision) {
+    LaunchedEffect(query, category, state.revision, city) {
         val cat = category
         if (query.isBlank() && cat == null) {
             results = emptyList(); searched = false
@@ -309,7 +318,7 @@ private fun App(
         val (lat, lon) = center()
         val found = withContext(Dispatchers.IO) {
             runCatching {
-                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, lat, lon)
+                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, city.lat, city.lon, radius = 15_000.0)
             }.getOrDefault(emptyList())
         }
         results = found
@@ -374,6 +383,14 @@ private fun App(
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
                     modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (selected == null) {
+                AssistChip(
+                    onClick = { pickCity = true },
+                    label = { Text("Stadt: ${city.name} ▾") },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
             }
 
@@ -492,6 +509,16 @@ private fun App(
             }
         }
 
+        if (pickCity) {
+            ModalBottomSheet(onDismissRequest = { pickCity = false }) {
+                CityPicker(current = city) { picked ->
+                    Prefs.setCity(context, picked)
+                    city = picked
+                    pickCity = false
+                }
+            }
+        }
+
         if (locating) {
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).safeDrawingPadding())
         }
@@ -505,6 +532,38 @@ private fun App(
         if (showPackages) {
             BackHandler { showPackages = false }
             PackagesScreen(state = state, onClose = { showPackages = false })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CityPicker(current: City, onPick: (City) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var filter by remember { mutableStateOf("") }
+    var list by remember { mutableStateOf<List<City>>(emptyList()) }
+    LaunchedEffect(filter) {
+        list = withContext(Dispatchers.IO) { runCatching { Search.cities(context, filter) }.getOrDefault(emptyList()) }
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Stadt für die Adresssuche", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            label = { Text("Stadt suchen, z. B. Köln") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+            items(list, key = { "${it.name}${it.lat}" }) { c ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(c.name, Modifier.weight(1f), fontWeight = if (c == current) FontWeight.Bold else FontWeight.Normal)
+                    if (c == current) Text("gewählt", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }

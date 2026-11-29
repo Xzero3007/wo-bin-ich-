@@ -28,6 +28,23 @@ object Prefs {
     fun setHash(context: Context, region: String, file: String, hash: String) =
         prefs(context).edit().putString("hash:$region/$file", hash).apply()
 
+    /** The town the address search is limited to. Köln at first. */
+    fun city(context: Context): City {
+        val p = prefs(context)
+        return City(
+            p.getString("city_name", "Köln") ?: "Köln",
+            p.getFloat("city_lat", 50.9375f).toDouble(),
+            p.getFloat("city_lon", 6.9603f).toDouble(),
+        )
+    }
+
+    fun setCity(context: Context, c: City) =
+        prefs(context).edit()
+            .putString("city_name", c.name)
+            .putFloat("city_lat", c.lat.toFloat())
+            .putFloat("city_lon", c.lon.toFloat())
+            .apply()
+
     /** The last map view: latitude, longitude, zoom. Köln's centre at first. */
     fun camera(context: Context): Triple<Double, Double, Double> {
         val p = prefs(context)
