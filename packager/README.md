@@ -48,6 +48,7 @@ cp .env.example .env        # optional: DATA_DIR, PORT
 ./update.sh berlin          # build and publish Berlin
 ./update.sh nordrhein-westfalen   # a whole state (the names are the keys in regions.json)
 ./update.sh all             # every region, one after the other
+./update.sh deutschland index   # only the search index again (after it failed), map and routing kept
 ```
 
 The file server (container `wo-bin-ich-serve`, nginx) answers on
