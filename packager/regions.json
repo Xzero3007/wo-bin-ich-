@@ -22,5 +22,98 @@
         "source": "berlin-hk"
       }
     ]
+  },
+  "baden-wuerttemberg": {
+    "name": "Baden-Württemberg",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/baden-wuerttemberg-latest.osm.pbf"
+  },
+  "bayern": {
+    "name": "Bayern",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/bayern-latest.osm.pbf"
+  },
+  "brandenburg": {
+    "name": "Brandenburg",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/brandenburg-latest.osm.pbf"
+  },
+  "bremen": {
+    "name": "Bremen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/bremen-latest.osm.pbf"
+  },
+  "hamburg": {
+    "name": "Hamburg",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/hamburg-latest.osm.pbf"
+  },
+  "hessen": {
+    "name": "Hessen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/hessen-latest.osm.pbf"
+  },
+  "mecklenburg-vorpommern": {
+    "name": "Mecklenburg-Vorpommern",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/mecklenburg-vorpommern-latest.osm.pbf"
+  },
+  "niedersachsen": {
+    "name": "Niedersachsen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/niedersachsen-latest.osm.pbf"
+  },
+  "nordrhein-westfalen": {
+    "name": "Nordrhein-Westfalen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/nordrhein-westfalen-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "nrw-gebref"
+      }
+    ]
+  },
+  "rheinland-pfalz": {
+    "name": "Rheinland-Pfalz",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf"
+  },
+  "saarland": {
+    "name": "Saarland",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/saarland-latest.osm.pbf"
+  },
+  "sachsen": {
+    "name": "Sachsen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/sachsen-latest.osm.pbf"
+  },
+  "sachsen-anhalt": {
+    "name": "Sachsen-Anhalt",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/sachsen-anhalt-latest.osm.pbf"
+  },
+  "schleswig-holstein": {
+    "name": "Schleswig-Holstein",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/schleswig-holstein-latest.osm.pbf"
+  },
+  "thueringen": {
+    "name": "Thüringen",
+    "level": "state",
+    "osm": "https://download.geofabrik.de/europe/germany/thueringen-latest.osm.pbf"
+  },
+  "deutschland": {
+    "name": "Deutschland",
+    "level": "country",
+    "osm": "https://download.geofabrik.de/europe/germany-latest.osm.pbf",
+    "addresses": [
+      {
+        "source": "nrw-gebref"
+      },
+      {
+        "source": "berlin-hk"
+      }
+    ]
   }
 }
