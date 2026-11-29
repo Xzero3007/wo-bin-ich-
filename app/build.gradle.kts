@@ -74,6 +74,12 @@ dependencies {
     implementation("org.maplibre.gl:android-sdk:13.8.0")
     // Offline routing on the phone (Valhalla, MIT).
     implementation("io.github.rallista:valhalla-mobile:0.6.4")
+    // Its own dependencies are runtime-only in its POM; the config and
+    // model types appear in its public API, so they are needed to compile.
+    implementation("io.github.rallista:valhalla-models:0.6.0")
+    implementation("io.github.rallista:valhalla-models-config:0.6.0")
+    implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
+    implementation("com.stadiamaps:osrm-openapi:0.0.10")
 
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is only a stub in JVM tests.
