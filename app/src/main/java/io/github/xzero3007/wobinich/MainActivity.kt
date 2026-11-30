@@ -1200,6 +1200,17 @@ private fun App(
                 onTime = { pickTime = true },
                 onPickFrom = { picking = "from" },
                 onPickTo = { picking = "to" },
+                onClose = { closeRoute() },
+                // Start and destination change places; "Mein Standort" becomes the destination where it is now.
+                onSwap = routeFrom?.let { from ->
+                    {
+                        val to = routeTo!!
+                        routeTo = Place(-3, if (fromIsStop) "stop" else "saved", fromName, null, null, null, null, null, from.lat, from.lon, 0.0)
+                        routeFrom = Pt(to.lat, to.lon)
+                        fromName = to.title
+                        fromIsStop = to.kind == "stop"
+                    }
+                },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -1325,7 +1336,13 @@ private fun App(
             } else selected?.let { p ->
                 Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(p.title, style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // ← back to the results (or the plain map), as the back gesture does.
+                            IconButton(onClick = { selected = null; onPlaces(results, null, false) }, modifier = Modifier.padding(end = 4.dp)) {
+                                Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
+                            }
+                            Text(p.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        }
                         if (p.subtitle.isNotBlank()) Text(p.subtitle, style = MaterialTheme.typography.bodyMedium)
                         if (p.kind != "saved" && p.distance > 0) Text(
                             "${Search.distanceText(p.distance)} von der Kartenmitte bei der Suche",
@@ -1464,8 +1481,10 @@ private fun CityPicker(current: City, onPick: (City) -> Unit) {
 
 @Composable
 private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = null) {
+    // A tap goes to the place (a street too: the house number is not needed).
+    // For a street, "Nr." writes its name into the field so a number can follow.
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onComplete ?: onClick)
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
             .padding(start = 16.dp, end = if (onComplete != null) 4.dp else 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1484,7 +1503,7 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
         Spacer(Modifier.width(12.dp))
         Text(Search.distanceText(p.distance), style = MaterialTheme.typography.labelMedium)
         if (onComplete != null) {
-            IconButton(onClick = onClick) { Icon(Icons.Filled.LocationOn, contentDescription = "Auf der Karte zeigen") }
+            TextButton(onClick = onComplete) { Text("+ Nr.") }
         }
     }
 }
@@ -1680,6 +1699,9 @@ private fun RouteTop(
     onTime: () -> Unit,
     onPickFrom: () -> Unit,
     onPickTo: () -> Unit,
+    onClose: () -> Unit,
+    /** Swaps start and destination; null while the start isn't known yet. */
+    onSwap: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1697,20 +1719,29 @@ private fun RouteTop(
             }
         } else {
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                // Tap either line to type another start or destination.
-                Text(
-                    "Von: $fromName ✎",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onPickFrom).padding(vertical = 6.dp),
-                )
-                Text(
-                    "Nach: ${to.title} ✎",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = onPickTo).padding(vertical = 6.dp),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // ← closes the route, as the back gesture does.
+                IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, contentDescription = "Route schließen") }
+                Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // Tap either line to type another start or destination.
+                    Text(
+                        "Von: $fromName ✎",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onPickFrom).padding(vertical = 6.dp),
+                    )
+                    Text(
+                        "Nach: ${to.title} ✎",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onPickTo).padding(vertical = 6.dp),
+                    )
+                }
+                IconButton(onClick = { onSwap?.invoke() }, enabled = onSwap != null) {
+                    Text("⇅", style = MaterialTheme.typography.titleLarge)
+                }
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
