@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -959,9 +960,19 @@ private fun App(
             }
         }
 
+        // Searching covers the whole screen: the mask and the results were hard to see
+        // over the map, and the map's buttons got in the way. Picking a result shows the map again.
+        val searchOpen = routeTo == null && selected == null && (searchFocused || whereOpen || query.isNotBlank() || category != null)
+        if (searchOpen) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+            BackHandler { if (whereOpen) whereOpen = false else clearSearch() }
+        }
+
         // Top: search field, category chips, results (not while a route shows).
         if (routeTo == null) Column(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .then(if (searchOpen) Modifier.fillMaxHeight() else Modifier)
+                .safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1106,7 +1117,7 @@ private fun App(
             }
 
             if (selected == null && !whereOpen && (query.isNotBlank() || category != null)) {
-                Card(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                Card(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     when {
                         !Search.available(context) -> Text(
                             "Das Suchpaket fehlt auf dem Handy. Lade es unter Pakete.",
@@ -1225,7 +1236,7 @@ private fun App(
 
         // Bottom: attribution, buttons, the picked place. Hidden while typing a search:
         // the keyboard pushed the buttons up over the search mask.
-        if (!(searchFocused || whereOpen) || selected != null) Column(
+        if (!searchOpen && (selected != null || !(searchFocused || whereOpen))) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
         ) {
             Row(
