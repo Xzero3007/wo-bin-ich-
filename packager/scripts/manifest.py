@@ -44,6 +44,9 @@ def main(region):
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as f:
             manifest = json.load(f)
+    # A region whose folder was deleted from public/ is no longer offered.
+    manifest["regions"] = {k: v for k, v in manifest.get("regions", {}).items()
+                           if os.path.isdir(f"/data/public/{k}")}
     manifest["regions"][region] = {
         "name": regions[region]["name"],
         # city, region, state or country: the app groups its list by it.
