@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -717,6 +718,14 @@ private fun App(
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
+    // Back with nothing open leaves the app only when pressed twice within 2 s:
+    // a back gesture meant for something else must not close the app.
+    var backOnce by remember { mutableStateOf(0L) }
+    BackHandler {
+        val now = System.currentTimeMillis()
+        if (now - backOnce < 2000) (context as? android.app.Activity)?.finish()
+        else { backOnce = now; Toast.makeText(context, "Nochmal zurück zum Beenden", Toast.LENGTH_SHORT).show() }
+    }
     // The search town follows the map: in Dortmund, streets are searched in Dortmund.
     // Only when the map rests at town zoom more than 10 km from the search town.
     LaunchedEffect(mapRest.value, shownRegion.value) {
@@ -959,9 +968,19 @@ private fun App(
             }
         }
 
+        // Searching covers the whole screen: the mask and the results were hard to see
+        // over the map, and the map's buttons got in the way. Picking a result shows the map again.
+        val searchOpen = routeTo == null && selected == null && (searchFocused || whereOpen || query.isNotBlank() || category != null)
+        if (searchOpen) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+            BackHandler { if (whereOpen) whereOpen = false else clearSearch() }
+        }
+
         // Top: search field, category chips, results (not while a route shows).
         if (routeTo == null) Column(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .then(if (searchOpen) Modifier.fillMaxHeight() else Modifier)
+                .safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -970,7 +989,14 @@ private fun App(
                     value = field,
                     onValueChange = { field = it; category = null },
                     placeholder = { Text("Adresse, Straße oder Ort suchen") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    // While searching, the magnifier becomes a back arrow that closes the search.
+                    leadingIcon = {
+                        if (selected == null && (searchFocused || whereOpen || query.isNotBlank() || category != null)) {
+                            IconButton(onClick = { if (whereOpen) whereOpen = false else clearSearch() }) {
+                                Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
+                            }
+                        } else Icon(Icons.Filled.Search, contentDescription = null)
+                    },
                     trailingIcon = {
                         if (query.isNotEmpty() || category != null || selected != null) {
                             IconButton(onClick = { clearSearch() }) { Icon(Icons.Filled.Close, contentDescription = "Suche leeren") }
@@ -1106,7 +1132,7 @@ private fun App(
             }
 
             if (selected == null && !whereOpen && (query.isNotBlank() || category != null)) {
-                Card(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                Card(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     when {
                         !Search.available(context) -> Text(
                             "Das Suchpaket fehlt auf dem Handy. Lade es unter Pakete.",
@@ -1120,6 +1146,7 @@ private fun App(
                             },
                             modifier = Modifier.padding(16.dp),
                         )
+                        !searched && results.isEmpty() -> Text("Suche …", modifier = Modifier.padding(16.dp))
                         else -> LazyColumn {
                             if (category != null) {
                                 item {
@@ -1194,6 +1221,7 @@ private fun App(
                 sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
                 PlacePicker(
+                    onClose = { picking = null },
                     onReport = { sheet ->
                         val what = "Suche im Feld „${if (which == "from") "Start" else "Ziel"}“"
                         onReportFromMap(listOf(what, lastAction()).filter { it.isNotBlank() }.joinToString(", "), sheet) { report = it; picking = null }
@@ -1224,7 +1252,7 @@ private fun App(
 
         // Bottom: attribution, buttons, the picked place. Hidden while typing a search:
         // the keyboard pushed the buttons up over the search mask.
-        if (!searchFocused || selected != null) Column(
+        if (!searchOpen && (selected != null || !(searchFocused || whereOpen))) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
         ) {
             Row(
@@ -1911,6 +1939,8 @@ private fun PlacePicker(
     stationsAround: Pt? = null,
     /** A bug report from here: gets this sheet's own view, so its picture shows the sheet too. */
     onReport: ((android.view.View) -> Unit)? = null,
+    /** Closes the sheet (the ← beside the title). */
+    onClose: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -1925,14 +1955,15 @@ private fun PlacePicker(
     var whereOpen by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    BackHandler(enabled = whereOpen) { whereOpen = false }
     LaunchedEffect(field.text, kind, number, town, area) {
         val q = field.text
         if (q.isBlank()) { found = emptyList(); searched = false; return@LaunchedEffect }
         delay(250)
         found = withContext(Dispatchers.IO) {
             val places = runCatching {
-                if (kind == Kind.ALL && area == null) Search.find(context, q, town.lat, town.lon, radius = 15_000.0, townName = town.name)
-                else Search.findMasked(context, kind, q, number, resolve(area, town))
+                if (kind == Kind.ALL && area == null) Search.find(context, q, town.lat, town.lon, radius = 15_000.0, townName = town.name, from = "picker")
+                else Search.findMasked(context, kind, q, number, resolve(area, town), from = "picker")
             }.getOrDefault(emptyList())
             val at = stationsAround?.takeIf { kind == Kind.ALL } ?: return@withContext places
             val stops = runCatching { Search.stops(context, q, at.lat, at.lon) }.getOrDefault(emptyList())
@@ -1942,6 +1973,10 @@ private fun PlacePicker(
     }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // ← closes "Wo?" first, then the sheet; the back gesture does the same.
+            IconButton(onClick = { if (whereOpen) whereOpen = false else onClose() }) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
+            }
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onReport != null) {
                 IconButton(onClick = { onReport(view) }) { Text("🐞") }
@@ -1989,6 +2024,9 @@ private fun PlacePicker(
                     )
                 }
             } else {
+                if (!searched && found.isEmpty()) item {
+                    Text("Suche …", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
+                }
                 if (searched && found.isEmpty()) item {
                     Text(
                         "Nichts gefunden (${kind.label}, ${area?.label ?: town.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt.",
