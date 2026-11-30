@@ -27,6 +27,10 @@ app is shared beyond testing it gets a private key.
   supermarkets, …) and walking, bike and car routing run on the phone.
 - **Public transport online, on demand:** only the trip or stop you ask
   for, through the free [Transitous](https://transitous.org/) API (MOTIS).
+- **Bug reports on the phone:** Settings → "Fehler melden" (or a long
+  press on the gear on the map, which adds a picture of the app and the map
+  view). Drafts stay on the phone; "Teilen" hands text and pictures to an
+  app of your choice. The app itself sends nothing.
 - **Web only on a tap:** "Im Browser" on a place opens a web search for
   it (DuckDuckGo) in your browser; the app itself sends nothing.
 - **Location only when asked:** the app locates you once when you plan a

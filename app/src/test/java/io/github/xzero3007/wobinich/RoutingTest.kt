@@ -110,4 +110,19 @@ class RoutingTest {
         assertTrue(!r.contains(52.52, 13.40))
         assertEquals(null, Regions.parseHeader("x", ByteArray(127)))
     }
+
+    @Test
+    fun aReportHasOnlyTheTickedFacts() {
+        val r = Report(
+            "1", 0L, "Haltestelle zeigt nichts\nzweite Zeile", listOf("bild-1.jpg"),
+            mapOf("app" to "Version 0.1.1", "map" to "Paket Köln", "position" to "50.9, 6.9"),
+            setOf("position"),
+        )
+        val text = Reports.text(r)
+        assertEquals("Haltestelle zeigt nichts", r.title)
+        assertTrue("App und Handy: Version 0.1.1" in text)
+        assertTrue("Kartenausschnitt und Paket: Paket Köln" in text)
+        assertTrue("50.9" !in text)
+        assertTrue("Bilder: bild-1.jpg" in text)
+    }
 }

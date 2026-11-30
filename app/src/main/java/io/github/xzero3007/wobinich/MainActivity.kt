@@ -1,6 +1,7 @@
 package io.github.xzero3007.wobinich
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.location.Location
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -63,6 +64,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
@@ -129,6 +133,8 @@ class MainActivity : ComponentActivity() {
     private var layerLoad = 0
     /** The region the map shows, raised when the map moved into another one by itself. */
     private val shownRegion = mutableStateOf("")
+    /** The last position shown, for a bug report when the user ticks it. */
+    private var lastPosition: Location? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -170,6 +176,7 @@ class MainActivity : ComponentActivity() {
                     onLayersChanged = { refreshLayers() },
                     shownRegion = shownRegion,
                     onShowRegion = { showRegion(it) },
+                    onReportFromMap = { action, done -> reportFromMap(action, done) },
                 )
             }
         }
@@ -187,6 +194,51 @@ class MainActivity : ComponentActivity() {
         loadStyle(force = false)
         shownRegion.value = here
     }
+
+    /**
+     * A new bug report from the map: a picture of the app only (the map drawn
+     * under the app's own views, no status bar or other apps) and where the
+     * map is. [action] is the last search or route, as text.
+     */
+    private fun reportFromMap(action: String, done: (Report) -> Unit) {
+        val m = map
+        val facts = HashMap<String, String>()
+        m?.cameraPosition?.let { c ->
+            val t = c.target
+            val region = Prefs.region(this)
+            val name = Packages.state.value.regions.firstOrNull { it.id == region }
+            val built = name?.built?.take(10)?.let { " (Stand $it)" } ?: ""
+            facts["map"] = "Paket ${name?.name ?: region}$built · Zoom ${"%.1f".format(java.util.Locale.ROOT, c.zoom)}" +
+                (t?.let { " · ${"%.5f".format(java.util.Locale.ROOT, it.latitude)}, ${"%.5f".format(java.util.Locale.ROOT, it.longitude)}" } ?: "")
+        }
+        if (action.isNotBlank()) facts["route"] = action
+        lastPosition?.let { facts["position"] = "${"%.5f".format(java.util.Locale.ROOT, it.latitude)}, ${"%.5f".format(java.util.Locale.ROOT, it.longitude)} (±${it.accuracy.toInt()} m)" }
+        val app = applicationContext
+        fun finish(picture: Bitmap?) {
+            val r = Reports.create(app, facts, picture)
+            done(r)
+        }
+        if (m == null) { finish(appPicture(null)); return }
+        m.snapshot { mapPicture -> finish(appPicture(mapPicture)) }
+    }
+
+    /** The app's window drawn into a picture, with the map's own picture filled in where the map is. */
+    private fun appPicture(mapPicture: Bitmap?): Bitmap? = runCatching {
+        val root = window.decorView
+        val out = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(out)
+        root.draw(c)
+        if (mapPicture != null) {
+            val at = IntArray(2)
+            mapView.getLocationInWindow(at)
+            // The map is a separate surface: it fills only what the views left open.
+            val paint = android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OVER) }
+            c.drawBitmap(mapPicture, null, android.graphics.Rect(at[0], at[1], at[0] + mapView.width, at[1] + mapView.height), paint)
+        }
+        // Anything still open (behind everything) is white rather than black.
+        c.drawColor(android.graphics.Color.WHITE, android.graphics.PorterDuff.Mode.DST_OVER)
+        out
+    }.getOrNull()
 
     /** "Anzeigen" in the packages: the map goes to that region. */
     private fun showRegion(id: String) {
@@ -502,6 +554,7 @@ class MainActivity : ComponentActivity() {
     /** Puts the position on the map, quietly. */
     @SuppressLint("MissingPermission")
     private fun moveTo(location: Location) {
+        lastPosition = location
         val m = map
         val s = style
         if (m == null || s == null) {
@@ -563,9 +616,12 @@ private fun App(
     onLayersChanged: () -> Unit,
     shownRegion: androidx.compose.runtime.MutableState<String>,
     onShowRegion: (String) -> Unit,
+    onReportFromMap: (String, (Report) -> Unit) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
+    // The bug report being written, if any.
+    var report by remember { mutableStateOf<Report?>(null) }
     val state by Packages.state.collectAsState()
     var locating by remember { mutableStateOf(false) }
 
@@ -1071,8 +1127,20 @@ private fun App(
                             Text("Route", fontWeight = FontWeight.Bold)
                         }
                     }
-                    FloatingActionButton(onClick = { showPackages = true }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Pakete")
+                    // Tap: settings and packages. Long press: a bug report with a picture of the app.
+                    LongPressFab(
+                        onClick = { showPackages = true },
+                        onLongClick = {
+                            val action = when {
+                                routeTo != null -> "Route $fromName → ${routeTo?.title} (${mode.name.lowercase()})"
+                                query.isNotBlank() -> "Suche „$query“ in ${city.name}"
+                                category != null -> "Kategorie ${category?.label}"
+                                else -> ""
+                            }
+                            onReportFromMap(action) { report = it }
+                        },
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Einstellungen, lange drücken: Fehler melden")
                     }
                     FloatingActionButton(onClick = {
                         if (locating) return@FloatingActionButton
@@ -1209,9 +1277,18 @@ private fun App(
             BackHandler { clearSearch() }
         }
 
-        if (showPackages) {
+        if (showPackages && report == null) {
             BackHandler { showPackages = false }
-            PackagesScreen(state = state, onClose = { showPackages = false }, onShow = { onShowRegion(it); Packages.changed(); showPackages = false })
+            PackagesScreen(
+                state = state,
+                onClose = { showPackages = false },
+                onShow = { onShowRegion(it); Packages.changed(); showPackages = false },
+                onReport = { report = it },
+            )
+        }
+
+        report?.let { r ->
+            ReportScreen(r, onClose = { report = null })
         }
     }
 }
@@ -1276,7 +1353,7 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
 }
 
 @Composable
-private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit) {
+private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit, onReport: (Report) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var server by remember { mutableStateOf(Prefs.server(context)) }
 
@@ -1289,8 +1366,10 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück") }
-                Text("Pakete", style = MaterialTheme.typography.headlineSmall)
+                Text("Einstellungen", style = MaterialTheme.typography.headlineSmall)
             }
+            ReportsCard(onOpen = onReport)
+            Text("Pakete", style = MaterialTheme.typography.titleLarge)
             Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen.")
             OutlinedTextField(
                 value = server,
@@ -1903,5 +1982,27 @@ private fun LayersSheet(off: Set<String>, onChange: (Set<String>) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** A floating button that also takes a long press (Material's has none). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun LongPressFab(onClick: () -> Unit, onLongClick: () -> Unit, content: @Composable () -> Unit) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shadowElevation = 6.dp,
+        modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                onLongClick()
+            },
+        ),
+    ) {
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }
