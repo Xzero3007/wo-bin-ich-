@@ -718,6 +718,14 @@ private fun App(
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
+    // Back with nothing open leaves the app only when pressed twice within 2 s:
+    // a back gesture meant for something else must not close the app.
+    var backOnce by remember { mutableStateOf(0L) }
+    BackHandler {
+        val now = System.currentTimeMillis()
+        if (now - backOnce < 2000) (context as? android.app.Activity)?.finish()
+        else { backOnce = now; Toast.makeText(context, "Nochmal zurück zum Beenden", Toast.LENGTH_SHORT).show() }
+    }
     // The search town follows the map: in Dortmund, streets are searched in Dortmund.
     // Only when the map rests at town zoom more than 10 km from the search town.
     LaunchedEffect(mapRest.value, shownRegion.value) {
@@ -981,7 +989,14 @@ private fun App(
                     value = field,
                     onValueChange = { field = it; category = null },
                     placeholder = { Text("Adresse, Straße oder Ort suchen") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    // While searching, the magnifier becomes a back arrow that closes the search.
+                    leadingIcon = {
+                        if (selected == null && (searchFocused || whereOpen || query.isNotBlank() || category != null)) {
+                            IconButton(onClick = { if (whereOpen) whereOpen = false else clearSearch() }) {
+                                Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
+                            }
+                        } else Icon(Icons.Filled.Search, contentDescription = null)
+                    },
                     trailingIcon = {
                         if (query.isNotEmpty() || category != null || selected != null) {
                             IconButton(onClick = { clearSearch() }) { Icon(Icons.Filled.Close, contentDescription = "Suche leeren") }
@@ -1206,6 +1221,7 @@ private fun App(
                 sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
             ) {
                 PlacePicker(
+                    onClose = { picking = null },
                     onReport = { sheet ->
                         val what = "Suche im Feld „${if (which == "from") "Start" else "Ziel"}“"
                         onReportFromMap(listOf(what, lastAction()).filter { it.isNotBlank() }.joinToString(", "), sheet) { report = it; picking = null }
@@ -1923,6 +1939,8 @@ private fun PlacePicker(
     stationsAround: Pt? = null,
     /** A bug report from here: gets this sheet's own view, so its picture shows the sheet too. */
     onReport: ((android.view.View) -> Unit)? = null,
+    /** Closes the sheet (the ← beside the title). */
+    onClose: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -1937,6 +1955,7 @@ private fun PlacePicker(
     var whereOpen by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    BackHandler(enabled = whereOpen) { whereOpen = false }
     LaunchedEffect(field.text, kind, number, town, area) {
         val q = field.text
         if (q.isBlank()) { found = emptyList(); searched = false; return@LaunchedEffect }
@@ -1954,6 +1973,10 @@ private fun PlacePicker(
     }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // ← closes "Wo?" first, then the sheet; the back gesture does the same.
+            IconButton(onClick = { if (whereOpen) whereOpen = false else onClose() }) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
+            }
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onReport != null) {
                 IconButton(onClick = { onReport(view) }) { Text("🐞") }
