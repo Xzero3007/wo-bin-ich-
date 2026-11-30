@@ -84,6 +84,12 @@ object Prefs {
     fun removePlace(context: Context, place: SavedPlace) =
         writePlaces(context, places(context).filterNot { it.name == place.name && it.lat == place.lat && it.lon == place.lon })
 
+    /** What the search mask looked for last (Kind's name). */
+    fun searchKind(context: Context): Kind =
+        runCatching { Kind.valueOf(prefs(context).getString("search_kind", null) ?: "ALL") }.getOrDefault(Kind.ALL)
+
+    fun setSearchKind(context: Context, k: Kind) = prefs(context).edit().putString("search_kind", k.name).apply()
+
     /** The town the address search is limited to. Köln at first. */
     fun city(context: Context): City {
         val p = prefs(context)

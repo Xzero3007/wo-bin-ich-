@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity() {
                     onLocation = { showLocation(it) },
                     onQuick = { moveTo(it) },
                     center = { center() },
+                    viewBox = { viewBox() },
                     onPlaces = { list, sel, fit -> showPlaces(list, sel, fit = fit) },
                     onRoute = { lines, fit -> showRoute(lines, fit) },
                     onNavigate = { on -> navigating = on },
@@ -292,6 +293,12 @@ class MainActivity : ComponentActivity() {
             showRoute(routeLines, fit = false)
             refreshLayers()
         }
+    }
+
+    /** What the map shows now: south, west, north, east (the search mask's "Hier auf der Karte"). */
+    private fun viewBox(): List<Double>? {
+        val b = map?.projection?.visibleRegion?.latLngBounds ?: return null
+        return listOf(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
     }
 
     /** The middle of the map: nearby searches look around it. */
@@ -625,6 +632,7 @@ private fun App(
     onLocation: (Fix) -> Unit,
     onQuick: (Location) -> Unit,
     center: () -> Pair<Double, Double>,
+    viewBox: () -> List<Double>?,
     onPlaces: (List<Place>, Place?, Boolean) -> Unit,
     onRoute: (List<Pair<List<Pt>, Boolean>>, Boolean) -> Unit,
     onNavigate: (Boolean) -> Unit,
@@ -653,6 +661,12 @@ private fun App(
     // Addresses and streets are searched only around this town.
     var city by remember { mutableStateOf(Prefs.city(context)) }
     var pickCity by remember { mutableStateOf(false) }
+    // The search mask: what is looked for, a street's house number, and where
+    // (null: the whole search town, which follows the map).
+    var kind by remember { mutableStateOf(Prefs.searchKind(context)) }
+    var number by remember { mutableStateOf("") }
+    var areaPick by remember { mutableStateOf<Area?>(null) }
+    var whereOpen by remember { mutableStateOf(false) }
     // Set when the town changes along with a pick (Berlin from Köln): the shown result stays.
     val keepResults = remember { booleanArrayOf(false) }
     var saved by remember { mutableStateOf(Prefs.places(context)) }
@@ -666,7 +680,7 @@ private fun App(
     // What the user did last, for a bug report.
     fun lastAction(): String = when {
         routeTo != null -> "Route $fromName → ${routeTo?.title} (${mode.name.lowercase()})"
-        query.isNotBlank() -> "Suche „$query“ in ${city.name}"
+        query.isNotBlank() -> "Suche ${kind.label} „$query${if (kind == Kind.STREET && number.isNotBlank()) " $number" else ""}“ in ${areaPick?.label ?: city.name}"
         category != null -> "Kategorie ${category?.label}"
         else -> ""
     }
@@ -718,8 +732,18 @@ private fun App(
     // Places renamed or removed in settings show on the buttons at once.
     LaunchedEffect(showPackages) { if (!showPackages) saved = Prefs.places(context) }
 
+    /** The place the mask searches: the town, a district, the map's view or everywhere around the map's middle. */
+    fun resolve(a: Area?, town: City): Area = when (a?.type) {
+        null, Area.TOWN -> Area.town(town)
+        Area.DISTRICT -> a
+        Area.VIEW -> viewBox()?.let { Area.view(it, town) } ?: Area.town(town)
+        else -> center().let { (la, lo) -> Area.everywhere(la, lo, town) }
+    }
+    // A district belongs to its town: another town means the whole of that one.
+    LaunchedEffect(city) { if (areaPick?.type == Area.DISTRICT && areaPick?.town?.name != city.name) areaPick = null }
+
     // Searches run on the phone's search package, a moment after typing stops.
-    LaunchedEffect(query, category, state.revision, city) {
+    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
         if (keepResults[0]) { keepResults[0] = false; return@LaunchedEffect }
         val cat = category
         if (query.isBlank() && cat == null) {
@@ -731,7 +755,11 @@ private fun App(
         val (lat, lon) = center()
         val found = withContext(Dispatchers.IO) {
             runCatching {
-                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, city.lat, city.lon, radius = 15_000.0, townName = city.name)
+                when {
+                    cat != null -> Search.nearby(context, cat.ids, lat, lon)
+                    kind == Kind.ALL && areaPick == null -> Search.find(context, query, city.lat, city.lon, radius = 15_000.0, townName = city.name)
+                    else -> Search.findMasked(context, kind, query, number, resolve(areaPick, city))
+                }
             }.getOrDefault(emptyList())
         }
         results = found
@@ -996,12 +1024,40 @@ private fun App(
                 }
             }
 
-            if (selected == null) {
+            val searching = selected == null && (searchFocused || query.isNotBlank() || whereOpen)
+            if (searching && category == null) {
+                Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                    SearchMask(
+                        kind = kind,
+                        onKind = { kind = it; Prefs.setSearchKind(context, it); if (it == Kind.TOWN) whereOpen = false },
+                        number = number,
+                        onNumber = { number = it },
+                        whereLabel = areaPick?.label ?: city.name,
+                        whereHint = whereHint(areaPick),
+                        whereOpen = whereOpen,
+                        onWhere = { whereOpen = !whereOpen },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            } else if (selected == null) {
                 AssistChip(
                     onClick = { pickCity = true },
                     label = { Text("Stadt: ${city.name} ▾") },
                     colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
+            }
+
+            if (whereOpen && selected == null) {
+                Card(Modifier.fillMaxWidth()) {
+                    WhereList(town = city, current = areaPick) { a, town ->
+                        if (town.name != city.name || Search.metres(town.lat, town.lon, city.lat, city.lon) > 5000) {
+                            Prefs.setCity(context, town)
+                            city = town
+                        }
+                        areaPick = a
+                        whereOpen = false
+                    }
+                }
             }
 
             // Not searching: quick switches for the map's symbols.
@@ -1033,7 +1089,7 @@ private fun App(
             }
 
             // Searching: nearby lists by kind.
-            if (selected == null && (searchFocused || query.isNotBlank() || category != null)) {
+            if (selected == null && !whereOpen && (kind == Kind.ALL || kind == Kind.PLACE) && (searchFocused || query.isNotBlank() || category != null)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(Search.CATEGORIES) { c ->
                         FilterChip(
@@ -1049,7 +1105,7 @@ private fun App(
                 }
             }
 
-            if (selected == null && (query.isNotBlank() || category != null)) {
+            if (selected == null && !whereOpen && (query.isNotBlank() || category != null)) {
                 Card(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     when {
                         !Search.available(context) -> Text(
@@ -1057,7 +1113,11 @@ private fun App(
                             modifier = Modifier.padding(16.dp),
                         )
                         searched && results.isEmpty() -> Text(
-                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“.",
+                            when {
+                                category != null -> "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)."
+                                kind == Kind.ALL && areaPick == null -> "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“."
+                                else -> "Nichts gefunden (${kind.label}, ${areaPick?.label ?: city.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt."
+                            },
                             modifier = Modifier.padding(16.dp),
                         )
                         else -> LazyColumn {
@@ -1136,6 +1196,7 @@ private fun App(
                     },
                     title = if (which == "from") "Start" else "Ziel",
                     city = city,
+                    resolve = ::resolve,
                     saved = saved,
                     offerHere = which == "from",
                     stationsAround = pendingFrom?.second
@@ -1835,6 +1896,8 @@ private fun TimeDialog(
 private fun PlacePicker(
     title: String,
     city: City,
+    /** Turns the mask's "where" into a place to search (the map's view and middle come from the map). */
+    resolve: (Area?, City) -> Area,
     saved: List<SavedPlace>,
     offerHere: Boolean,
     onHere: () -> Unit,
@@ -1848,41 +1911,61 @@ private fun PlacePicker(
     val view = androidx.compose.ui.platform.LocalView.current
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
-    // Tabs beside the title: all, streets and addresses, places and stops, towns.
-    var tab by remember { mutableStateOf("alle") }
+    var searched by remember { mutableStateOf(false) }
+    // The same search mask as on the map: what, house number, where (this sheet's own town).
+    var kind by remember { mutableStateOf(Prefs.searchKind(context)) }
+    var number by remember { mutableStateOf("") }
+    var town by remember { mutableStateOf(city) }
+    var area by remember { mutableStateOf<Area?>(null) }
+    var whereOpen by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(field.text) {
+    LaunchedEffect(field.text, kind, number, town, area) {
         val q = field.text
-        if (q.isBlank()) { found = emptyList(); return@LaunchedEffect }
+        if (q.isBlank()) { found = emptyList(); searched = false; return@LaunchedEffect }
         delay(250)
         found = withContext(Dispatchers.IO) {
-            val places = runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0, townName = city.name) }.getOrDefault(emptyList())
-            val at = stationsAround ?: return@withContext places
+            val places = runCatching {
+                if (kind == Kind.ALL && area == null) Search.find(context, q, town.lat, town.lon, radius = 15_000.0, townName = town.name)
+                else Search.findMasked(context, kind, q, number, resolve(area, town))
+            }.getOrDefault(emptyList())
+            val at = stationsAround?.takeIf { kind == Kind.ALL } ?: return@withContext places
             val stops = runCatching { Search.stops(context, q, at.lat, at.lon) }.getOrDefault(emptyList())
             stops + places
         }
+        searched = true
     }
     Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 6.dp))
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((id, name) in listOf("alle" to "Alle", "strassen" to "Straßen", "orte" to "Orte", "staedte" to "Städte")) {
-                    FilterChip(selected = tab == id, onClick = { tab = id }, label = { Text(name) })
-                }
-            }
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onReport != null) {
                 IconButton(onClick = { onReport(view) }) { Text("🐞") }
             }
         }
-        OutlinedTextField(
-            value = field,
-            onValueChange = { field = it },
-            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse in ${city.name} oder „Straße, Stadt“") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        SearchMask(
+            kind = kind,
+            onKind = { kind = it; Prefs.setSearchKind(context, it); if (it == Kind.TOWN) whereOpen = false },
+            number = number,
+            onNumber = { number = it },
+            whereLabel = area?.label ?: town.name,
+            whereHint = whereHint(area),
+            whereOpen = whereOpen,
+            onWhere = { whereOpen = !whereOpen },
+            showNumber = false,
         )
-        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = field,
+                onValueChange = { field = it },
+                label = { Text(fieldLabel(kind, stationsAround != null && kind == Kind.ALL)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f).focusRequester(focus),
+            )
+            if (kind == Kind.STREET) NumberField(number, { number = it })
+        }
+        if (whereOpen) {
+            WhereList(town = town, current = area) { a, t -> town = t; area = a; whereOpen = false }
+        } else LazyColumn(Modifier.heightIn(max = 420.dp)) {
             if (field.text.isBlank()) {
                 if (offerHere) item {
                     Text(
@@ -1901,21 +1984,174 @@ private fun PlacePicker(
                     )
                 }
             } else {
-                val shown = when (tab) {
-                    "strassen" -> found.filter { it.kind == "street" || it.kind == "address" }
-                    "orte" -> found.filter { it.kind == "poi" || it.kind == "stop" }
-                    "staedte" -> found.filter { it.kind == "locality" }
-                    else -> found
+                if (searched && found.isEmpty()) item {
+                    Text(
+                        "Nichts gefunden (${kind.label}, ${area?.label ?: town.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
                 }
-                if (shown.isEmpty() && found.isNotEmpty()) item {
-                    Text("Hier nichts, schau unter „Alle“.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
-                }
-                items(shown, key = { it.id }) { p ->
+                items(found, key = { it.id }) { p ->
                     val complete: (() -> Unit)? = if (p.kind == "street") {
                         { val t = p.title + " "; field = TextFieldValue(t, TextRange(t.length)) }
                     } else null
                     PlaceRow(p, onClick = { onPick(p) }, onComplete = complete)
                 }
+            }
+        }
+    }
+}
+
+/** What the field asks for, by the mask's kind. */
+private fun fieldLabel(kind: Kind, stopsFirst: Boolean) = when (kind) {
+    Kind.ALL -> if (stopsFirst) "Haltestelle, Adresse oder Ort" else "Adresse, Straße oder Ort"
+    Kind.STREET -> "Straße"
+    Kind.PLACE -> "Name oder Art (Café, Apotheke, Fitness …)"
+    Kind.TOWN -> "Stadt oder Ortsteil"
+    Kind.STOP -> "Haltestelle oder Bahnhof"
+}
+
+/** The small grey words beside "Wo?". */
+private fun whereHint(a: Area?) = when (a?.type) {
+    null, Area.TOWN -> "ganze Stadt"
+    Area.DISTRICT -> "nur dieser Ortsteil"
+    Area.VIEW -> "was die Karte zeigt"
+    else -> "Nächste zuerst"
+}
+
+@Composable
+private fun NumberField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { v -> onChange(v.filter { it.isLetterOrDigit() || it == ' ' }.take(6)) },
+        label = { Text("Nr.") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii),
+        modifier = Modifier.width(84.dp),
+    )
+}
+
+/**
+ * The search mask: what is looked for (Alles, Straße, Ort, Stadt,
+ * Haltestelle), where ("Wo?", not for towns, which are looked for
+ * everywhere) and, for a street, its house number.
+ */
+@Composable
+private fun SearchMask(
+    kind: Kind,
+    onKind: (Kind) -> Unit,
+    number: String,
+    onNumber: (String) -> Unit,
+    whereLabel: String,
+    whereHint: String,
+    whereOpen: Boolean,
+    onWhere: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** False where the house number sits beside the sheet's own field. */
+    showNumber: Boolean = true,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("WAS SUCHST DU?", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (k in Kind.entries) FilterChip(selected = kind == k, onClick = { onKind(k) }, label = { Text(k.label) })
+        }
+        if (kind != Kind.TOWN) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("WO?", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AssistChip(
+                    onClick = onWhere,
+                    label = { Text("📍 $whereLabel ${if (whereOpen) "▴" else "▾"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    whereHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                if (kind == Kind.STREET && showNumber) NumberField(number, onNumber)
+            }
+        }
+    }
+}
+
+/**
+ * Where the mask searches: the whole town (the default), one of its
+ * districts, what the map shows, everywhere, or another town (typed into
+ * the filter). [onPick] gets the area (null: the whole town) and its town.
+ */
+@Composable
+private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var filter by remember { mutableStateOf("") }
+    var districts by remember(town) { mutableStateOf<List<District>>(emptyList()) }
+    var others by remember { mutableStateOf<List<City>>(emptyList()) }
+    LaunchedEffect(town) {
+        districts = withContext(Dispatchers.IO) { runCatching { Search.districts(context, town) }.getOrDefault(emptyList()) }
+    }
+    LaunchedEffect(filter) {
+        others = if (filter.trim().length < 2) emptyList() else {
+            delay(200)
+            withContext(Dispatchers.IO) { runCatching { Search.cities(context, filter, 8) }.getOrDefault(emptyList()) }
+                .filter { it.name != town.name }
+        }
+    }
+    @Composable
+    fun row(text: String, sub: String?, chosen: Boolean, onClick: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick)
+                .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, Modifier.weight(1f), fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal)
+            if (sub != null) Text(sub, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    val f = filter.trim().lowercase()
+    val shown = districts.filter { f.isEmpty() || it.name.lowercase().contains(f) }
+    Column {
+        OutlinedTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            label = { Text("Ortsteil oder andere Stadt") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+            item { row("Ganz ${town.name}", "ganze Stadt", current == null || current.type == Area.TOWN) { onPick(null, town) } }
+            if (f.isEmpty()) {
+                item { row("Hier auf der Karte", "sichtbarer Ausschnitt", current?.type == Area.VIEW) { onPick(Area(Area.VIEW, "Hier auf der Karte", 0.0, 0.0, null, town), town) } }
+                item { row("Überall", "Nächste zuerst", current?.type == Area.EVERYWHERE) { onPick(Area(Area.EVERYWHERE, "Überall", 0.0, 0.0, null, town), town) } }
+            }
+            if (shown.isNotEmpty()) item {
+                Text(
+                    "ORTSTEILE VON ${town.name.uppercase()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
+                )
+            }
+            items(shown, key = { "d:${it.name}" }) { d ->
+                row(d.name, "Ortsteil", current?.type == Area.DISTRICT && current.label.endsWith("› ${d.name}")) { onPick(Area.district(town, d), town) }
+            }
+            if (others.isNotEmpty()) item {
+                Text(
+                    "ANDERE STADT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
+                )
+            }
+            items(others, key = { "c:${it.name}:${it.lat}" }) { c -> row(c.name, "ganze Stadt", false) { onPick(null, c) } }
+            if (districts.isEmpty() && f.isEmpty()) item {
+                Text(
+                    "Für ${town.name} kennt das Suchpaket keine Ortsteile.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
             }
         }
     }

@@ -1,6 +1,7 @@
 package io.github.xzero3007.wobinich
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
@@ -124,5 +125,31 @@ class RoutingTest {
         assertTrue("Kartenausschnitt und Paket: Paket Köln" in text)
         assertTrue("50.9" !in text)
         assertTrue("Bilder: bild-1.jpg" in text)
+    }
+
+    @Test
+    fun theSearchMaskFindsDistrictsAndCategories() {
+        val berlin = City("Berlin", 52.517, 13.389)
+        val rows = listOf(
+            "city" to berlin,
+            "city" to City("Potsdam", 52.400, 13.059),
+            "suburb" to City("Kreuzberg", 52.497, 13.411),
+            "suburb" to City("Neukölln", 52.481, 13.435),
+            "suburb" to City("Babelsberg", 52.391, 13.093), // Potsdam's
+            "quarter" to City("Wrangelkiez", 52.498, 13.432),
+        )
+        val d = Search.districtsOf(berlin, rows)
+        assertEquals(listOf("Kreuzberg", "Neukölln"), d.map { it.name })
+        assertTrue(d.all { it.radius in 800.0..3000.0 })
+        val kreuzberg = Area.district(berlin, d[0])
+        assertEquals("Berlin › Kreuzberg", kreuzberg.label)
+        assertTrue(kreuzberg.holds(52.499, 13.405))
+        assertFalse(kreuzberg.holds(52.540, 13.300))
+        assertTrue(Search.categoryFor("Fitness").containsAll(listOf("gym", "sport", "swimming")))
+        assertEquals(listOf("pharmacy"), Search.categoryFor("apoth"))
+        assertTrue(Search.categoryFor("Hannover").isEmpty())
+        val view = Area.view(listOf(51.50, 7.40, 51.53, 7.50), null)
+        assertTrue(view.holds(51.51, 7.45))
+        assertFalse(view.holds(51.60, 7.45))
     }
 }
