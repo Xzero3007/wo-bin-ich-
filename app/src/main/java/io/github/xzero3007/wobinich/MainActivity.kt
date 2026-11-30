@@ -1188,7 +1188,11 @@ private fun App(
         }
 
         picking?.let { which ->
-            ModalBottomSheet(onDismissRequest = { picking = null }) {
+            // Opens over the whole screen: with the keyboard up a half sheet hid the field and the list.
+            ModalBottomSheet(
+                onDismissRequest = { picking = null },
+                sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
                 PlacePicker(
                     onReport = { sheet ->
                         val what = "Suche im Feld „${if (which == "from") "Start" else "Ziel"}“"
@@ -1218,8 +1222,9 @@ private fun App(
             }
         }
 
-        // Bottom: attribution, buttons, the picked place.
-        Column(
+        // Bottom: attribution, buttons, the picked place. Hidden while typing a search:
+        // the keyboard pushed the buttons up over the search mask.
+        if (!searchFocused || selected != null) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
         ) {
             Row(
@@ -1935,7 +1940,7 @@ private fun PlacePicker(
         }
         searched = true
     }
-    Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onReport != null) {
@@ -1964,8 +1969,8 @@ private fun PlacePicker(
             if (kind == Kind.STREET) NumberField(number, { number = it })
         }
         if (whereOpen) {
-            WhereList(town = town, current = area) { a, t -> town = t; area = a; whereOpen = false }
-        } else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+            Box(Modifier.weight(1f)) { WhereList(town = town, current = area) { a, t -> town = t; area = a; whereOpen = false } }
+        } else LazyColumn(Modifier.weight(1f)) {
             if (field.text.isBlank()) {
                 if (offerHere) item {
                     Text(
