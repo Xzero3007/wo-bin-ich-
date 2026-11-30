@@ -216,7 +216,13 @@ object Search {
     @Synchronized
     fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40): List<Place> {
         val here = Regions.at(context, lat, lon) ?: Prefs.region(context)
-        var local = dbFor(context, here)?.let { findIn(it, query, lat, lon, radius, limit) } ?: emptyList()
+        val db = dbFor(context, here)
+        var local = db?.let { findIn(it, query, lat, lon, radius, limit) } ?: emptyList()
+        // Little in the town: look further, first around it (60 km), then everywhere, nearest first.
+        if (db != null && radius != null && local.size < 3) {
+            val wider = findIn(db, query, lat, lon, radius * 4, limit).ifEmpty { findIn(db, query, lat, lon, null, limit) }
+            local = local + wider.filter { w -> local.none { it.id == w.id } }
+        }
         // "Kurfürstendamm 10, Berlin" or "Hannover Lister Meile": a town named in the
         // search looks there, whatever town the search is set to. Its hits come first.
         townInQuery(context, query, lat, lon)?.let { (town, rest) ->

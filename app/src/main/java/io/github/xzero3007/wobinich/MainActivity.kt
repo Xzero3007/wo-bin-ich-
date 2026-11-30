@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
     private var layerLoad = 0
     /** The region the map shows, raised when the map moved into another one by itself. */
     private val shownRegion = mutableStateOf("")
+    /** Where the map came to rest: middle and zoom, so the search town can follow it. */
+    private val mapRest = mutableStateOf<Triple<Double, Double, Double>?>(null)
     /** The last position shown, for a bug report when the user ticks it. */
     private var lastPosition: Location? = null
 
@@ -149,7 +151,11 @@ class MainActivity : ComponentActivity() {
             m.uiSettings.isRotateGesturesEnabled = true
             m.uiSettings.isCompassEnabled = true
             loadStyle(force = true)
-            m.addOnCameraIdleListener { followRegion(); refreshLayers() }
+            m.addOnCameraIdleListener {
+                followRegion()
+                refreshLayers()
+                m.cameraPosition.target?.let { t -> mapRest.value = Triple(t.latitude, t.longitude, m.cameraPosition.zoom) }
+            }
             m.addOnMapClickListener { point ->
                 val px = m.projection.toScreenLocation(point)
                 val r = 14 * resources.displayMetrics.density
@@ -176,6 +182,7 @@ class MainActivity : ComponentActivity() {
                     tapped = tapped,
                     onLayersChanged = { refreshLayers() },
                     shownRegion = shownRegion,
+                    mapRest = mapRest,
                     onShowRegion = { showRegion(it) },
                     onReportFromMap = { action, done -> reportFromMap(action, done) },
                 )
@@ -616,6 +623,7 @@ private fun App(
     tapped: androidx.compose.runtime.MutableState<Any?>,
     onLayersChanged: () -> Unit,
     shownRegion: androidx.compose.runtime.MutableState<String>,
+    mapRest: androidx.compose.runtime.MutableState<Triple<Double, Double, Double>?>,
     onShowRegion: (String) -> Unit,
     onReportFromMap: (String, (Report) -> Unit) -> Unit,
 ) {
@@ -679,12 +687,14 @@ private fun App(
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
-    // The map moved into another region by itself: addresses are searched in its nearest town.
-    LaunchedEffect(shownRegion.value) {
-        val region = shownRegion.value
-        if (region.isEmpty() || Regions.at(context, city.lat, city.lon) == region) return@LaunchedEffect
-        val (lat, lon) = center()
+    // The search town follows the map: in Dortmund, streets are searched in Dortmund.
+    // Only when the map rests at town zoom more than 10 km from the search town.
+    LaunchedEffect(mapRest.value, shownRegion.value) {
+        val (lat, lon, zoom) = mapRest.value ?: return@LaunchedEffect
+        if (zoom < 10 || Search.metres(lat, lon, city.lat, city.lon) < 10_000) return@LaunchedEffect
+        delay(500)
         val town = withContext(Dispatchers.IO) { runCatching { Search.nearestTown(context, lat, lon) }.getOrNull() } ?: return@LaunchedEffect
+        if (town.name == city.name && Search.metres(town.lat, town.lon, city.lat, city.lon) < 5000) return@LaunchedEffect
         Prefs.setCity(context, town)
         keepResults[0] = query.isNotBlank() || category != null
         city = town
