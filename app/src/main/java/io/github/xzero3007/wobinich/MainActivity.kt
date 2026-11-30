@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
                     shownRegion = shownRegion,
                     mapRest = mapRest,
                     onShowRegion = { showRegion(it) },
-                    onReportFromMap = { action, done -> reportFromMap(action, done) },
+                    onReportFromMap = { action, over, done -> reportFromMap(action, over, done) },
                 )
             }
         }
@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
      * under the app's own views, no status bar or other apps) and where the
      * map is. [action] is the last search or route, as text.
      */
-    private fun reportFromMap(action: String, done: (Report) -> Unit) {
+    private fun reportFromMap(action: String, over: android.view.View?, done: (Report) -> Unit) {
         val m = map
         val facts = HashMap<String, String>()
         m?.cameraPosition?.let { c ->
@@ -226,12 +226,12 @@ class MainActivity : ComponentActivity() {
             val r = Reports.create(app, facts, picture)
             done(r)
         }
-        if (m == null) { finish(appPicture(null)); return }
-        m.snapshot { mapPicture -> finish(appPicture(mapPicture)) }
+        if (m == null) { finish(appPicture(null, over)); return }
+        m.snapshot { mapPicture -> finish(appPicture(mapPicture, over)) }
     }
 
     /** The app's window drawn into a picture, with the map's own picture filled in where the map is. */
-    private fun appPicture(mapPicture: Bitmap?): Bitmap? = runCatching {
+    private fun appPicture(mapPicture: Bitmap?, over: android.view.View? = null): Bitmap? = runCatching {
         val root = window.decorView
         val out = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(out)
@@ -245,6 +245,15 @@ class MainActivity : ComponentActivity() {
         }
         // Anything still open (behind everything) is white rather than black.
         c.drawColor(android.graphics.Color.WHITE, android.graphics.PorterDuff.Mode.DST_OVER)
+        // A sheet of the app (its own window, e.g. the route's search) drawn on top where it is.
+        over?.rootView?.takeIf { it !== root }?.let { sheet ->
+            val mine = IntArray(2).also { root.getLocationOnScreen(it) }
+            val its = IntArray(2).also { sheet.getLocationOnScreen(it) }
+            c.save()
+            c.translate((its[0] - mine[0]).toFloat(), (its[1] - mine[1]).toFloat())
+            sheet.draw(c)
+            c.restore()
+        }
         out
     }.getOrNull()
 
@@ -625,7 +634,7 @@ private fun App(
     shownRegion: androidx.compose.runtime.MutableState<String>,
     mapRest: androidx.compose.runtime.MutableState<Triple<Double, Double, Double>?>,
     onShowRegion: (String) -> Unit,
-    onReportFromMap: (String, (Report) -> Unit) -> Unit,
+    onReportFromMap: (String, android.view.View?, (Report) -> Unit) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var showPackages by remember { mutableStateOf(false) }
@@ -654,6 +663,13 @@ private fun App(
     var routeFrom by remember { mutableStateOf<Pt?>(null) }
     var fromName by remember { mutableStateOf("Mein Standort") }
     var mode by remember { mutableStateOf(Mode.FOOT) }
+    // What the user did last, for a bug report.
+    fun lastAction(): String = when {
+        routeTo != null -> "Route $fromName → ${routeTo?.title} (${mode.name.lowercase()})"
+        query.isNotBlank() -> "Suche „$query“ in ${city.name}"
+        category != null -> "Kategorie ${category?.label}"
+        else -> ""
+    }
     var route by remember { mutableStateOf<Route?>(null) }
     var trips by remember { mutableStateOf<List<Itinerary>>(emptyList()) }
     var trip by remember { mutableStateOf<Int?>(null) }
@@ -715,7 +731,7 @@ private fun App(
         val (lat, lon) = center()
         val found = withContext(Dispatchers.IO) {
             runCatching {
-                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, city.lat, city.lon, radius = 15_000.0)
+                if (cat != null) Search.nearby(context, cat.ids, lat, lon) else Search.find(context, query, city.lat, city.lon, radius = 15_000.0, townName = city.name)
             }.getOrDefault(emptyList())
         }
         results = found
@@ -944,9 +960,20 @@ private fun App(
                     modifier = Modifier.fillMaxWidth().onFocusChanged { searchFocused = it.isFocused },
                 )
             }
+            // Tap: layers. Long press: a bug report (also while searching, when the gear is hidden).
+            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp) {
-                IconButton(onClick = { focus.clearFocus(); layersOpen = true }, modifier = Modifier.height(56.dp).width(56.dp)) {
-                    Icon(Icons.Filled.Menu, contentDescription = "Ebenen")
+                Box(
+                    Modifier.height(56.dp).width(56.dp).clip(RoundedCornerShape(28.dp)).combinedClickable(
+                        onClick = { focus.clearFocus(); layersOpen = true },
+                        onLongClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            onReportFromMap(lastAction(), null) { report = it }
+                        },
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Menu, contentDescription = "Ebenen, lange drücken: Fehler melden")
                 }
             }
             }
@@ -1103,6 +1130,10 @@ private fun App(
         picking?.let { which ->
             ModalBottomSheet(onDismissRequest = { picking = null }) {
                 PlacePicker(
+                    onReport = { sheet ->
+                        val what = "Suche im Feld „${if (which == "from") "Start" else "Ziel"}“"
+                        onReportFromMap(listOf(what, lastAction()).filter { it.isNotBlank() }.joinToString(", "), sheet) { report = it; picking = null }
+                    },
                     title = if (which == "from") "Start" else "Ziel",
                     city = city,
                     saved = saved,
@@ -1150,15 +1181,7 @@ private fun App(
                     // Tap: settings and packages. Long press: a bug report with a picture of the app.
                     LongPressFab(
                         onClick = { showPackages = true },
-                        onLongClick = {
-                            val action = when {
-                                routeTo != null -> "Route $fromName → ${routeTo?.title} (${mode.name.lowercase()})"
-                                query.isNotBlank() -> "Suche „$query“ in ${city.name}"
-                                category != null -> "Kategorie ${category?.label}"
-                                else -> ""
-                            }
-                            onReportFromMap(action) { report = it }
-                        },
+                        onLongClick = { onReportFromMap(lastAction(), null) { report = it } },
                     ) {
                         Icon(Icons.Filled.Settings, contentDescription = "Einstellungen, lange drücken: Fehler melden")
                     }
@@ -1818,10 +1841,15 @@ private fun PlacePicker(
     onPick: (Place) -> Unit,
     /** Set for a route from a stop or by bus and train: stops come first, around this point. */
     stationsAround: Pt? = null,
+    /** A bug report from here: gets this sheet's own view, so its picture shows the sheet too. */
+    onReport: ((android.view.View) -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     var field by remember { mutableStateOf(TextFieldValue("")) }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
+    // Tabs beside the title: all, streets and addresses, places and stops, towns.
+    var tab by remember { mutableStateOf("alle") }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(field.text) {
@@ -1829,14 +1857,24 @@ private fun PlacePicker(
         if (q.isBlank()) { found = emptyList(); return@LaunchedEffect }
         delay(250)
         found = withContext(Dispatchers.IO) {
-            val places = runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0) }.getOrDefault(emptyList())
+            val places = runCatching { Search.find(context, q, city.lat, city.lon, radius = 15_000.0, townName = city.name) }.getOrDefault(emptyList())
             val at = stationsAround ?: return@withContext places
             val stops = runCatching { Search.stops(context, q, at.lat, at.lon) }.getOrDefault(emptyList())
             stops + places
         }
     }
     Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 6.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((id, name) in listOf("alle" to "Alle", "strassen" to "Straßen", "orte" to "Orte", "staedte" to "Städte")) {
+                    FilterChip(selected = tab == id, onClick = { tab = id }, label = { Text(name) })
+                }
+            }
+            if (onReport != null) {
+                IconButton(onClick = { onReport(view) }) { Text("🐞") }
+            }
+        }
         OutlinedTextField(
             value = field,
             onValueChange = { field = it },
@@ -1863,7 +1901,16 @@ private fun PlacePicker(
                     )
                 }
             } else {
-                items(found, key = { it.id }) { p ->
+                val shown = when (tab) {
+                    "strassen" -> found.filter { it.kind == "street" || it.kind == "address" }
+                    "orte" -> found.filter { it.kind == "poi" || it.kind == "stop" }
+                    "staedte" -> found.filter { it.kind == "locality" }
+                    else -> found
+                }
+                if (shown.isEmpty() && found.isNotEmpty()) item {
+                    Text("Hier nichts, schau unter „Alle“.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
+                }
+                items(shown, key = { it.id }) { p ->
                     val complete: (() -> Unit)? = if (p.kind == "street") {
                         { val t = p.title + " "; field = TextFieldValue(t, TextRange(t.length)) }
                     } else null
