@@ -225,21 +225,12 @@ object Search {
             }
     }
 
-    /** The nearest city or town to a point, from the region holding it. */
+    /** The nearest city or town to a point (within 25 km), from the region holding it. */
     fun nearestTown(context: Context, lat: Double, lon: Double): City? {
         val db = dbAt(context, lat, lon) ?: return null
-        val d = 0.3
-        return runCatching {
-            db.rawQuery(
-                "SELECT name, lat, lon FROM place WHERE kind = 'locality' AND category IN ('city', 'town') " +
-                    "AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
-                arrayOf((lat - d).toString(), (lat + d).toString(), (lon - d * 1.6).toString(), (lon + d * 1.6).toString()),
-            ).use { c ->
-                val out = ArrayList<City>()
-                while (c.moveToNext()) out += City(c.getString(0), c.getDouble(1), c.getDouble(2))
-                out.minByOrNull { metres(lat, lon, it.lat, it.lon) }
-            }
-        }.getOrNull()
+        val near = localitiesAround(db, lat, lon, 8_000.0, listOf("city", "town"))
+            .ifEmpty { localitiesAround(db, lat, lon, 25_000.0, listOf("city", "town")) }
+        return near.map { it.second }.minByOrNull { metres(lat, lon, it.lat, it.lon) }
     }
 
     /** True when the shown region's search file has transit stops (built after they were added). */
@@ -259,7 +250,7 @@ object Search {
 
     /** Text search, nearest to (lat, lon) first. With [radius] (metres) only places inside that box around (lat, lon). */
     /** The newest search's cancel switch: a new search stops the one before it. */
-    private var latest: android.os.CancellationSignal? = null
+    private val latest = HashMap<String, android.os.CancellationSignal>()
     private val signal = ThreadLocal<android.os.CancellationSignal?>()
 
     private fun query(db: SQLiteDatabase, sql: String, args: Array<String>?): Cursor = db.rawQuery(sql, args, signal.get())
@@ -270,13 +261,16 @@ object Search {
      * shows the towns and what is named so, without going through every
      * address of that town (slow, and no help).
      */
-    fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40, townName: String? = null): List<Place> =
-        cancellable { findNow(context, query, lat, lon, radius, limit, townName) }
+    fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40, townName: String? = null, from: String = "map"): List<Place> =
+        cancellable(from) { findNow(context, query, lat, lon, radius, limit, townName) }
 
-    /** Runs a search that a newer one stops; a stopped search gives nothing. */
-    private fun cancellable(block: () -> List<Place>): List<Place> {
+    /**
+     * Runs a search that a newer one from the same field ([from]: the map's
+     * search, the route picker) stops; a stopped search gives nothing.
+     */
+    private fun cancellable(from: String, block: () -> List<Place>): List<Place> {
         val mine = android.os.CancellationSignal()
-        synchronized(this) { latest?.cancel(); latest = mine }
+        synchronized(latest) { latest[from]?.cancel(); latest[from] = mine }
         signal.set(mine)
         return try {
             block().distinctBy { it.id }
@@ -291,7 +285,7 @@ object Search {
      * The search mask: looks only for [kind] in [area]. A street's house
      * number comes in [number]. "Alles" in the map's own town is [find].
      */
-    fun findMasked(context: Context, kind: Kind, query: String, number: String, area: Area, limit: Int = 60): List<Place> = cancellable {
+    fun findMasked(context: Context, kind: Kind, query: String, number: String, area: Area, limit: Int = 60, from: String = "map"): List<Place> = cancellable(from) {
         val words = terms(query)
         val found = if (words.isEmpty()) emptyList() else when (kind) {
             Kind.ALL -> findNow(context, query, area.lat, area.lon, area.radius, limit, area.town?.name)
@@ -348,19 +342,7 @@ object Search {
      */
     fun districts(context: Context, town: City): List<District> {
         val db = dbAt(context, town.lat, town.lon) ?: return emptyList()
-        val d = 0.25
-        val rows = runCatching {
-            db.rawQuery(
-                "SELECT name, category, lat, lon FROM place WHERE kind = 'locality' " +
-                    "AND category IN ('city', 'town', 'suburb', 'quarter') AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
-                arrayOf((town.lat - d).toString(), (town.lat + d).toString(), (town.lon - d * 1.6).toString(), (town.lon + d * 1.6).toString()),
-            ).use { c ->
-                val out = ArrayList<Pair<String, City>>()
-                while (c.moveToNext()) out += c.getString(1) to City(c.getString(0), c.getDouble(2), c.getDouble(3))
-                out
-            }
-        }.getOrDefault(emptyList())
-        return districtsOf(town, rows)
+        return districtsOf(town, localitiesAround(db, town.lat, town.lon, 20_000.0, listOf("city", "town", "suburb", "quarter")))
     }
 
     /** [districts] without the database: rows are (category, place). */
@@ -562,37 +544,43 @@ object Search {
         return kept
     }
 
-    /** Places (cities, towns, villages) whose name contains [filter], biggest first. */
-    @Synchronized
+    /**
+     * Cities, towns and villages whose name starts with the typed words,
+     * biggest first, from every package. Through the text index: a plain
+     * LIKE went through every row of the Germany package and held up every
+     * other search meanwhile. Nothing typed, nothing listed.
+     */
     fun cities(context: Context, filter: String, limit: Int = 60): List<City> {
-        // From every region on the phone, so Berlin can be picked while Köln shows.
-        val all = ArrayList<Pair<City, Boolean>>()
+        val words = terms(filter)
+        if (words.isEmpty()) return emptyList()
+        val all = ArrayList<Pair<City, Int>>()
         for (r in allRegions(context)) {
             val db = dbFor(context, r) ?: continue
             runCatching {
                 db.rawQuery(
-                    "SELECT name, lat, lon, category = 'city' FROM place WHERE kind = 'locality' AND category IN ('city', 'town', 'village') " +
-                        "AND lower(name) LIKE ? ORDER BY (category = 'city') DESC, name LIMIT ?",
-                    arrayOf("%${filter.trim().lowercase()}%", limit.toString()),
+                    "SELECT p.name, p.lat, p.lon, p.category FROM place_search s JOIN place p ON p.id = s.docid " +
+                        "WHERE place_search MATCH ? AND p.kind = 'locality' AND p.category IN ('city', 'town', 'village') LIMIT 400",
+                    arrayOf(words.joinToString(" ") { "name:$it*" }),
                 ).use { c ->
-                    while (c.moveToNext()) all += City(c.getString(0), c.getDouble(1), c.getDouble(2)) to (c.getInt(3) == 1)
+                    while (c.moveToNext()) {
+                        val rank = when (c.getString(3)) { "city" -> 0; "town" -> 1; else -> 2 }
+                        all += City(c.getString(0), c.getDouble(1), c.getDouble(2)) to rank
+                    }
                 }
             }
         }
         val out = ArrayList<City>()
-        for ((c, _) in all.sortedWith(compareByDescending<Pair<City, Boolean>> { it.second }.thenBy { it.first.name })) {
+        for ((c, _) in all.sortedWith(compareBy<Pair<City, Int>> { it.second }.thenBy { it.first.name.length }.thenBy { it.first.name })) {
             if (out.none { it.name == c.name && metres(it.lat, it.lon, c.lat, c.lon) < 5000 }) out += c
         }
         return out.take(limit)
     }
 
-    /** Places of these categories within about [radius] metres, nearest first. */
-    @Synchronized
-    fun nearby(context: Context, ids: List<String>, lat: Double, lon: Double, radius: Double = 1500.0, limit: Int = 60): List<Place> {
-        val db = dbAt(context, lat, lon) ?: return emptyList()
+    /** The grid cells (as in the packager) within about [radius] metres of a point. */
+    private fun cellsAround(lat: Double, lon: Double, radius: Double): List<Long> {
         val dLat = radius / 111_000.0
         val dLon = radius / (111_000.0 * cos(lat * PI / 180))
-        val cells = mutableListOf<Long>()
+        val cells = ArrayList<Long>()
         var y = floor((lat - dLat) * CELL).toLong()
         while (y <= floor((lat + dLat) * CELL).toLong()) {
             var x = floor((lon - dLon) * CELL).toLong()
@@ -602,6 +590,27 @@ object Search {
             }
             y++
         }
+        return cells
+    }
+
+    /** Localities of these kinds near a point, through the grid's index: (category, place). */
+    private fun localitiesAround(db: SQLiteDatabase, lat: Double, lon: Double, radius: Double, categories: List<String>): List<Pair<String, City>> =
+        runCatching {
+            db.rawQuery(
+                "SELECT name, category, lat, lon FROM place WHERE cell IN (${cellsAround(lat, lon, radius).joinToString(",")}) " +
+                    "AND category IN (${categories.joinToString(",") { "?" }}) AND kind = 'locality'",
+                categories.toTypedArray(),
+            ).use { c ->
+                val out = ArrayList<Pair<String, City>>()
+                while (c.moveToNext()) out += c.getString(1) to City(c.getString(0), c.getDouble(2), c.getDouble(3))
+                out
+            }
+        }.getOrDefault(emptyList())
+
+    /** Places of these categories within about [radius] metres, nearest first. */
+    fun nearby(context: Context, ids: List<String>, lat: Double, lon: Double, radius: Double = 1500.0, limit: Int = 60): List<Place> {
+        val db = dbAt(context, lat, lon) ?: return emptyList()
+        val cells = cellsAround(lat, lon, radius)
         val sql = "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
             "WHERE cell IN (${cells.joinToString(",")}) AND category IN (${ids.joinToString(",") { "?" }}) AND kind = 'poi'"
         return db.rawQuery(sql, ids.toTypedArray()).use { read(it, lat, lon) }

@@ -1120,6 +1120,7 @@ private fun App(
                             },
                             modifier = Modifier.padding(16.dp),
                         )
+                        !searched && results.isEmpty() -> Text("Suche …", modifier = Modifier.padding(16.dp))
                         else -> LazyColumn {
                             if (category != null) {
                                 item {
@@ -1224,7 +1225,7 @@ private fun App(
 
         // Bottom: attribution, buttons, the picked place. Hidden while typing a search:
         // the keyboard pushed the buttons up over the search mask.
-        if (!searchFocused || selected != null) Column(
+        if (!(searchFocused || whereOpen) || selected != null) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding(),
         ) {
             Row(
@@ -1931,8 +1932,8 @@ private fun PlacePicker(
         delay(250)
         found = withContext(Dispatchers.IO) {
             val places = runCatching {
-                if (kind == Kind.ALL && area == null) Search.find(context, q, town.lat, town.lon, radius = 15_000.0, townName = town.name)
-                else Search.findMasked(context, kind, q, number, resolve(area, town))
+                if (kind == Kind.ALL && area == null) Search.find(context, q, town.lat, town.lon, radius = 15_000.0, townName = town.name, from = "picker")
+                else Search.findMasked(context, kind, q, number, resolve(area, town), from = "picker")
             }.getOrDefault(emptyList())
             val at = stationsAround?.takeIf { kind == Kind.ALL } ?: return@withContext places
             val stops = runCatching { Search.stops(context, q, at.lat, at.lon) }.getOrDefault(emptyList())
@@ -1989,6 +1990,9 @@ private fun PlacePicker(
                     )
                 }
             } else {
+                if (!searched && found.isEmpty()) item {
+                    Text("Suche …", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp))
+                }
                 if (searched && found.isEmpty()) item {
                     Text(
                         "Nichts gefunden (${kind.label}, ${area?.label ?: town.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt.",
