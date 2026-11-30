@@ -102,58 +102,125 @@ object Packages {
         }
     }
 
-    /** Downloads the region's changed files; refuses on mobile data. */
+    /**
+     * Downloads the region's changed files in the background (see
+     * [DownloadWorker]): it goes on when the app is closed, waits for Wi-Fi
+     * and continues a broken download where it stopped.
+     */
     fun download(context: Context, regionId: String) {
-        if (job?.isActive == true) return
-        if (!onHomeNetwork(context)) {
-            _state.update { it.copy(error = "Pakete werden nur im WLAN geladen.") }
+        if (Prefs.server(context).isBlank()) {
+            _state.update { it.copy(error = "Bitte zuerst die Adresse deines Servers eintragen.") }
             return
         }
+        DownloadWorker.start(context, regionId)
+        _state.update {
+            it.copy(
+                busy = true, error = null, progress = it.progress ?: 0f,
+                status = if (onHomeNetwork(context)) "Download startet …" else "Wartet auf WLAN …",
+            )
+        }
+    }
+
+    /** Called by the worker while it runs, so an open settings screen shows it. */
+    internal fun report(status: String? = null, progress: Float? = null, error: String? = null, busy: Boolean = true) =
+        _state.update { it.copy(busy = busy, status = status ?: it.status, progress = if (busy) progress ?: it.progress else null, error = error) }
+
+    /** After the worker loaded a region: reread the manifest, tell the map. */
+    internal fun loaded(context: Context, regionId: String?) {
+        if (regionId != null && !Prefs.hasRegion(context)) Prefs.setRegion(context, regionId)
+        val regions = runCatching { readManifest(context, Prefs.server(context)) }.getOrNull()
+        _state.update {
+            it.copy(regions = regions ?: it.regions, busy = false, progress = null, status = "Fertig.", error = null, revision = it.revision + 1)
+        }
+    }
+
+    /** The regions on the phone whose files differ from the server's (for the nightly update). */
+    internal fun outdated(context: Context): List<String> {
         val server = Prefs.server(context)
-        job = scope.launch {
-            _state.update { it.copy(busy = true, error = null, progress = 0f) }
-            try {
-                val region = readManifest(context, server).first { it.id == regionId }
-                val missing = region.files.filter { it.name !in region.upToDate }
-                val total = missing.sumOf { it.size }.coerceAtLeast(1)
-                var done = 0L
-                val target = dir(context, regionId).apply { mkdirs() }
-                for (file in missing) {
-                    _state.update { it.copy(status = "Lade ${label(file.name)} (${mb(file.size)}) …") }
-                    val part = File(target, file.name + ".part")
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    open(URL("${server.trimEnd('/')}/$regionId/${file.name}")).use { conn ->
-                        conn.inputStream.use { input ->
-                            part.outputStream().use { output ->
-                                val buffer = ByteArray(1 shl 16)
-                                while (true) {
-                                    if (!onHomeNetwork(context)) error("WLAN verlassen, Download angehalten")
-                                    val n = input.read(buffer)
-                                    if (n < 0) break
-                                    output.write(buffer, 0, n)
-                                    digest.update(buffer, 0, n)
-                                    done += n
-                                    _state.update { it.copy(progress = done.toFloat() / total) }
+        if (server.isBlank()) return emptyList()
+        return readManifest(context, server).filter { r -> onPhone(context, r.id) && !r.complete }.map { it.id }
+    }
+
+    /**
+     * Fetches the region's changed files. Blocking; run by the worker. A
+     * file's ".part" is kept when the download breaks and continued with an
+     * HTTP range next time, as long as the server still has the same file.
+     */
+    internal fun fetch(context: Context, regionId: String, stopped: () -> Boolean = { false }, progress: (String, Float) -> Unit) {
+        val server = Prefs.server(context)
+        val region = readManifest(context, server).first { it.id == regionId }
+        val missing = region.files.filter { it.name !in region.upToDate }
+        val total = missing.sumOf { it.size }.coerceAtLeast(1)
+        var done = 0L
+        val target = dir(context, regionId).apply { mkdirs() }
+        for (file in missing) {
+            val what = "${region.name}: ${label(file.name)} (${mb(file.size)})"
+            val part = File(target, file.name + ".part")
+            val partFor = File(target, file.name + ".part.sha")
+            // A part of an older build of this file is of no use.
+            if (part.exists() && (!partFor.isFile || partFor.readText() != file.sha256 || part.length() > file.size)) part.delete()
+            partFor.writeText(file.sha256)
+            val digest = MessageDigest.getInstance("SHA-256")
+            var have = if (part.isFile) part.length() else 0L
+            if (have > 0) {
+                progress("$what: prüfe Begonnenes …", done.toFloat() / total)
+                part.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                }
+            }
+            if (have < file.size) {
+                val conn = URL("${server.trimEnd('/')}/$regionId/${file.name}").openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 30_000
+                    conn.instanceFollowRedirects = false
+                    if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+                    val code = conn.responseCode
+                    if (code == 200 && have > 0) {
+                        // The server sent the whole file: start again.
+                        have = 0
+                        digest.reset()
+                        part.delete()
+                    } else if (code != 200 && code != 206) {
+                        error("HTTP $code für ${file.name}")
+                    }
+                    conn.inputStream.use { input ->
+                        java.io.FileOutputStream(part, have > 0).use { output ->
+                            val buffer = ByteArray(1 shl 16)
+                            var shown = 0L
+                            while (true) {
+                                if (stopped()) throw java.io.IOException("angehalten")
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                output.write(buffer, 0, n)
+                                digest.update(buffer, 0, n)
+                                have += n
+                                if (have - shown > 4_000_000) {
+                                    shown = have
+                                    progress(what, (done + have).toFloat() / total)
                                 }
                             }
                         }
                     }
-                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (hash != file.sha256) {
-                        part.delete()
-                        error("${label(file.name)}: Prüfsumme stimmt nicht")
-                    }
-                    if (!part.renameTo(File(target, file.name))) error("Konnte ${file.name} nicht speichern")
-                    Prefs.setHash(context, regionId, file.name, hash)
+                } finally {
+                    conn.disconnect()
                 }
-                Prefs.setRegion(context, regionId)
-                val regions = readManifest(context, server)
-                _state.update {
-                    it.copy(regions = regions, busy = false, progress = null, status = "Fertig.", revision = it.revision + 1)
-                }
-            } catch (e: Exception) {
-                _state.update { it.copy(busy = false, progress = null, status = "", error = e.message ?: e.toString()) }
             }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (hash != file.sha256) {
+                part.delete()
+                partFor.delete()
+                error("${label(file.name)}: Prüfsumme stimmt nicht, wird neu geladen")
+            }
+            if (!part.renameTo(File(target, file.name))) error("Konnte ${file.name} nicht speichern")
+            partFor.delete()
+            Prefs.setHash(context, regionId, file.name, hash)
+            done += file.size
         }
     }
 
@@ -165,7 +232,7 @@ object Packages {
 
     /** Frees the space of a region that is not shown, e.g. after loading a larger one. */
     fun remove(context: Context, regionId: String) {
-        if (job?.isActive == true || Prefs.region(context) == regionId) return
+        if (state.value.busy || Prefs.region(context) == regionId) return
         dir(context, regionId).deleteRecursively()
         _state.update { s ->
             s.copy(regions = s.regions.map { if (it.id == regionId) it.copy(upToDate = emptySet()) else it }, status = "Gelöscht.")
@@ -175,7 +242,7 @@ object Packages {
     /** Tells the map that the shown region changed. */
     fun changed() = _state.update { it.copy(revision = it.revision + 1) }
 
-    private fun readManifest(context: Context, server: String): List<Region> {
+    internal fun readManifest(context: Context, server: String): List<Region> {
         val text = open(URL("${server.trimEnd('/')}/manifest.json")).use { conn ->
             conn.inputStream.bufferedReader().readText()
         }

@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
+        DownloadWorker.schedule(this)
         mapView = MapView(this)
         mapView.onCreate(savedInstanceState)
         mapView.getMapAsync { m ->
@@ -1355,6 +1356,7 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
 @Composable
 private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit, onReport: (Report) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var server by remember { mutableStateOf(Prefs.server(context)) }
 
     LaunchedEffect(Unit) { if (server.isNotBlank()) Packages.refresh(context) }
@@ -1370,7 +1372,7 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
             }
             ReportsCard(onOpen = onReport)
             Text("Pakete", style = MaterialTheme.typography.titleLarge)
-            Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen.")
+            Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen. Das Laden läuft im Hintergrund weiter, auch wenn du die App schließt, und macht nach einem Abbruch dort weiter, wo es war.")
             OutlinedTextField(
                 value = server,
                 onValueChange = { server = it },
@@ -1423,7 +1425,13 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
                                 onShow(region.id)
                             }) { Text(if (active) "Wird angezeigt" else "Anzeigen") }
                         } else {
-                            Button(enabled = !state.busy, onClick = { Packages.download(context, region.id) }) {
+                            Button(enabled = !state.busy, onClick = {
+                                // The download's notification needs the permission on Android 13+.
+                                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                Packages.download(context, region.id)
+                            }) {
                                 Text(if (region.upToDate.isEmpty()) "Laden" else "Aktualisieren")
                             }
                         }
@@ -1475,6 +1483,18 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
                     always = it
                     Prefs.setAlwaysLocate(context, it)
                     if (!it) Follow.stop(context)
+                })
+            }
+            var nightly by remember { mutableStateOf(Prefs.nightly(context)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pakete nachts aktualisieren")
+                    Text("Gegen 3 Uhr, nur im WLAN und am Ladekabel", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = nightly, onCheckedChange = {
+                    nightly = it
+                    Prefs.setNightly(context, it)
+                    DownloadWorker.schedule(context)
                 })
             }
             var voice by remember { mutableStateOf(Prefs.voice(context)) }

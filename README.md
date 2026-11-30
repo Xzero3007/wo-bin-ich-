@@ -15,7 +15,11 @@ Every change on `main` builds an APK on GitHub: open
 [Releases](https://github.com/Xzero3007/wo-bin-ich-/releases), download the
 newest `wo-bin-ich-….apk` on the phone and install it. In the app, open
 **Pakete**, enter the home server's address (for example
-`http://192.168.1.10:8095`) and load a region over Wi-Fi.
+`http://192.168.1.10:8095`) and load a region over Wi-Fi. Loading runs in
+the background with a notification, also when the app is closed; a broken
+download continues where it stopped. At night (around 3 am, on Wi-Fi while
+charging) the app updates the packages on the phone by itself; this can be
+switched off in the settings.
 
 The test builds are signed with a key kept in this repo
 (`app/test.keystore`), so each build installs over the last one. Before the
