@@ -1020,7 +1020,7 @@ private fun App(
                             modifier = Modifier.padding(16.dp),
                         )
                         searched && results.isEmpty() -> Text(
-                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts gefunden.",
+                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“.",
                             modifier = Modifier.padding(16.dp),
                         )
                         else -> LazyColumn {
@@ -1830,7 +1830,7 @@ private fun PlacePicker(
         OutlinedTextField(
             value = field,
             onValueChange = { field = it },
-            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse oder Ort in ${city.name}") },
+            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse in ${city.name} oder „Straße, Stadt“") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
