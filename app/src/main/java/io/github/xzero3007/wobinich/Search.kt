@@ -216,23 +216,81 @@ object Search {
     @Synchronized
     fun find(context: Context, query: String, lat: Double, lon: Double, radius: Double? = null, limit: Int = 40): List<Place> {
         val here = Regions.at(context, lat, lon) ?: Prefs.region(context)
-        val local = dbFor(context, here)?.let { findIn(it, query, lat, lon, radius, limit) } ?: emptyList()
+        val db = dbFor(context, here)
+        var local = db?.let { findIn(it, query, lat, lon, radius, limit) } ?: emptyList()
+        // Little in the town: look further, first around it (60 km), then everywhere, nearest first.
+        if (db != null && radius != null && local.size < 3) {
+            val wider = findIn(db, query, lat, lon, radius * 4, limit).ifEmpty { findIn(db, query, lat, lon, null, limit) }
+            local = local + wider.filter { w -> local.none { it.id == w.id } }
+        }
+        // "Kurfürstendamm 10, Berlin" or "Hannover Lister Meile": a town named in the
+        // search looks there, whatever town the search is set to. Its hits come first.
+        townInQuery(context, query, lat, lon)?.let { (town, rest) ->
+            if (metres(town.lat, town.lon, lat, lon) > 3000) {
+                val there = dbAt(context, town.lat, town.lon)?.let { findIn(it, rest, town.lat, town.lon, 15_000.0, limit) } ?: emptyList()
+                val offset = if (Regions.at(context, town.lat, town.lon) == here) 0L else -5_000_000L
+                local = there.map { it.copy(id = it.id + offset) } + local.filter { l -> there.none { it.id == l.id } }
+            }
+        }
         // Towns of the other regions on the phone, so "Berlin" is found from Köln.
         val words = terms(query)
         if (words.isEmpty() || words.any { it.first().isDigit() }) return local
-        val towns = allRegions(context).filter { it != here }.flatMap { r ->
+        // Also towns of the shown package outside the box (Berlin in the Germany package).
+        val towns = allRegions(context).flatMap { r ->
             val db = dbFor(context, r) ?: return@flatMap emptyList()
             runCatching {
+                // Through the text index: a plain LIKE over all of Germany's places is far too slow.
                 db.rawQuery(
-                    "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
-                        "WHERE kind = 'locality' AND category IN ('city', 'town') AND " +
-                        words.joinToString(" AND ") { "lower(name) LIKE ?" } + " ORDER BY (category = 'city') DESC LIMIT 5",
-                    words.map { "$it%" }.toTypedArray(),
+                    "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
+                        "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? " +
+                        "AND p.kind = 'locality' AND p.category IN ('city', 'town') ORDER BY (p.category = 'city') DESC LIMIT 5",
+                    arrayOf(words.joinToString(" ") { "name:$it*" }),
                 ).use { read(it, lat, lon) }
             }.getOrDefault(emptyList())
-        }.map { it.copy(id = -1000 - it.id) } // ids of another file must not clash
+                .map { if (r == here) it else it.copy(id = -1000 - it.id) } // ids of another file must not clash
+        }
         val known = local.filter { it.kind == "locality" }
         return local + towns.filter { t -> known.none { it.name == t.name && metres(it.lat, it.lon, t.lat, t.lon) < 5000 } }
+    }
+
+    /**
+     * A town at the end or the start of the search ("…, Berlin", "Berlin …"),
+     * up to three words long, and the rest of the search. Null when none fits
+     * or nothing else was typed.
+     */
+    internal fun townInQuery(context: Context, query: String, lat: Double, lon: Double): Pair<City, String>? {
+        val words = query.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+        if (words.size < 2) return null
+        val tries = ArrayList<Pair<List<String>, List<String>>>()
+        for (k in minOf(3, words.size - 1) downTo 1) tries += words.takeLast(k) to words.dropLast(k)
+        for (k in minOf(3, words.size - 1) downTo 1) tries += words.take(k) to words.drop(k)
+        for ((name, rest) in tries) {
+            if (name.any { it.first().isDigit() }) continue
+            val wanted = name.joinToString(" ").lowercase()
+            val found = allRegions(context).flatMap { r ->
+                val db = dbFor(context, r) ?: return@flatMap emptyList()
+                runCatching {
+                    db.rawQuery(
+                        "SELECT p.name, p.category, p.lat, p.lon FROM place_search s JOIN place p ON p.id = s.docid " +
+                            "WHERE place_search MATCH ? AND p.kind = 'locality' AND p.category IN ('city', 'town', 'village') LIMIT 200",
+                        arrayOf(terms(wanted).joinToString(" ") { "name:$it" }),
+                    ).use { c ->
+                        val out = ArrayList<Triple<City, Int, Double>>()
+                        while (c.moveToNext()) {
+                            if (c.getString(0).lowercase() != wanted) continue
+                            val city = City(c.getString(0), c.getDouble(2), c.getDouble(3))
+                            val rank = when (c.getString(1)) { "city" -> 0; "town" -> 1; else -> 2 }
+                            out += Triple(city, rank, metres(lat, lon, city.lat, city.lon))
+                        }
+                        out
+                    }
+                }.getOrDefault(emptyList())
+            }
+            // The biggest of that name, the nearer one when two are alike.
+            val best = found.minWithOrNull(compareBy({ it.second }, { it.third }))?.first ?: continue
+            return best to rest.joinToString(" ")
+        }
+        return null
     }
 
     private fun findIn(db: SQLiteDatabase, query: String, lat: Double, lon: Double, radius: Double?, limit: Int): List<Place> {

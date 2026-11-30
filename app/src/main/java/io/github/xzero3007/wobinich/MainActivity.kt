@@ -133,12 +133,15 @@ class MainActivity : ComponentActivity() {
     private var layerLoad = 0
     /** The region the map shows, raised when the map moved into another one by itself. */
     private val shownRegion = mutableStateOf("")
+    /** Where the map came to rest: middle and zoom, so the search town can follow it. */
+    private val mapRest = mutableStateOf<Triple<Double, Double, Double>?>(null)
     /** The last position shown, for a bug report when the user ticks it. */
     private var lastPosition: Location? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
+        DownloadWorker.schedule(this)
         mapView = MapView(this)
         mapView.onCreate(savedInstanceState)
         mapView.getMapAsync { m ->
@@ -148,7 +151,11 @@ class MainActivity : ComponentActivity() {
             m.uiSettings.isRotateGesturesEnabled = true
             m.uiSettings.isCompassEnabled = true
             loadStyle(force = true)
-            m.addOnCameraIdleListener { followRegion(); refreshLayers() }
+            m.addOnCameraIdleListener {
+                followRegion()
+                refreshLayers()
+                m.cameraPosition.target?.let { t -> mapRest.value = Triple(t.latitude, t.longitude, m.cameraPosition.zoom) }
+            }
             m.addOnMapClickListener { point ->
                 val px = m.projection.toScreenLocation(point)
                 val r = 14 * resources.displayMetrics.density
@@ -175,6 +182,7 @@ class MainActivity : ComponentActivity() {
                     tapped = tapped,
                     onLayersChanged = { refreshLayers() },
                     shownRegion = shownRegion,
+                    mapRest = mapRest,
                     onShowRegion = { showRegion(it) },
                     onReportFromMap = { action, done -> reportFromMap(action, done) },
                 )
@@ -615,6 +623,7 @@ private fun App(
     tapped: androidx.compose.runtime.MutableState<Any?>,
     onLayersChanged: () -> Unit,
     shownRegion: androidx.compose.runtime.MutableState<String>,
+    mapRest: androidx.compose.runtime.MutableState<Triple<Double, Double, Double>?>,
     onShowRegion: (String) -> Unit,
     onReportFromMap: (String, (Report) -> Unit) -> Unit,
 ) {
@@ -673,15 +682,19 @@ private fun App(
     var pendingFrom by remember { mutableStateOf<Pair<String, Pt>?>(null) }
     // The route starts at a stop: stops are searched first, station to station goes by train.
     var fromIsStop by remember { mutableStateOf(false) }
+    // The destination for which the way of travel was set to car because it is far.
+    var farSwitched by remember { mutableStateOf<Place?>(null) }
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
-    // The map moved into another region by itself: addresses are searched in its nearest town.
-    LaunchedEffect(shownRegion.value) {
-        val region = shownRegion.value
-        if (region.isEmpty() || Regions.at(context, city.lat, city.lon) == region) return@LaunchedEffect
-        val (lat, lon) = center()
+    // The search town follows the map: in Dortmund, streets are searched in Dortmund.
+    // Only when the map rests at town zoom more than 10 km from the search town.
+    LaunchedEffect(mapRest.value, shownRegion.value) {
+        val (lat, lon, zoom) = mapRest.value ?: return@LaunchedEffect
+        if (zoom < 10 || Search.metres(lat, lon, city.lat, city.lon) < 10_000) return@LaunchedEffect
+        delay(500)
         val town = withContext(Dispatchers.IO) { runCatching { Search.nearestTown(context, lat, lon) }.getOrNull() } ?: return@LaunchedEffect
+        if (town.name == city.name && Search.metres(town.lat, town.lon, city.lat, city.lon) < 5000) return@LaunchedEffect
         Prefs.setCity(context, town)
         keepResults[0] = query.isNotBlank() || category != null
         city = town
@@ -827,6 +840,13 @@ private fun App(
         val to = routeTo ?: return@LaunchedEffect
         val from = routeFrom ?: return@LaunchedEffect
         val dest = Pt(to.lat, to.lon)
+        // Far away on foot or by bike (Köln → Berlin): by car, once per destination; the user can switch back.
+        val far = Search.metres(from.lat, from.lon, dest.lat, dest.lon)
+        if (farSwitched != to && ((mode == Mode.FOOT && far > 50_000) || (mode == Mode.BIKE && far > 150_000))) {
+            farSwitched = to
+            mode = Mode.CAR
+            return@LaunchedEffect
+        }
         routeBusy = true
         routeError = null
         if (mode == Mode.TRANSIT) {
@@ -1010,7 +1030,7 @@ private fun App(
                             modifier = Modifier.padding(16.dp),
                         )
                         searched && results.isEmpty() -> Text(
-                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts gefunden.",
+                            if (category != null) "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)." else "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“.",
                             modifier = Modifier.padding(16.dp),
                         )
                         else -> LazyColumn {
@@ -1355,6 +1375,7 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
 @Composable
 private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit, onReport: (Report) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var server by remember { mutableStateOf(Prefs.server(context)) }
 
     LaunchedEffect(Unit) { if (server.isNotBlank()) Packages.refresh(context) }
@@ -1370,7 +1391,7 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
             }
             ReportsCard(onOpen = onReport)
             Text("Pakete", style = MaterialTheme.typography.titleLarge)
-            Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen.")
+            Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen. Das Laden läuft im Hintergrund weiter, auch wenn du die App schließt, und macht nach einem Abbruch dort weiter, wo es war.")
             OutlinedTextField(
                 value = server,
                 onValueChange = { server = it },
@@ -1423,7 +1444,13 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
                                 onShow(region.id)
                             }) { Text(if (active) "Wird angezeigt" else "Anzeigen") }
                         } else {
-                            Button(enabled = !state.busy, onClick = { Packages.download(context, region.id) }) {
+                            Button(enabled = !state.busy, onClick = {
+                                // The download's notification needs the permission on Android 13+.
+                                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                Packages.download(context, region.id)
+                            }) {
                                 Text(if (region.upToDate.isEmpty()) "Laden" else "Aktualisieren")
                             }
                         }
@@ -1475,6 +1502,18 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
                     always = it
                     Prefs.setAlwaysLocate(context, it)
                     if (!it) Follow.stop(context)
+                })
+            }
+            var nightly by remember { mutableStateOf(Prefs.nightly(context)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pakete nachts aktualisieren")
+                    Text("Gegen 3 Uhr, nur im WLAN und am Ladekabel", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = nightly, onCheckedChange = {
+                    nightly = it
+                    Prefs.setNightly(context, it)
+                    DownloadWorker.schedule(context)
                 })
             }
             var voice by remember { mutableStateOf(Prefs.voice(context)) }
@@ -1801,7 +1840,7 @@ private fun PlacePicker(
         OutlinedTextField(
             value = field,
             onValueChange = { field = it },
-            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse oder Ort in ${city.name}") },
+            label = { Text(if (stationsAround != null) "Haltestelle, Adresse oder Ort" else "Adresse in ${city.name} oder „Straße, Stadt“") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )

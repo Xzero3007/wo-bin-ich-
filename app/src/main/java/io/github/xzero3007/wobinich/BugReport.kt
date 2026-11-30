@@ -201,8 +201,11 @@ object Reports {
         val text = text(r)
         copy(context, text)
         val uris = ArrayList(r.images.map { FileProvider.getUriForFile(context, "${context.packageName}.files", imageFile(context, r, it)) })
+        // One picture goes as a plain send: more apps take its text along than with several.
         val intent = if (uris.isEmpty()) {
             Intent(Intent.ACTION_SEND).setType("text/plain")
+        } else if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uris[0])
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         }

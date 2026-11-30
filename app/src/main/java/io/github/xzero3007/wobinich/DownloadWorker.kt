@@ -1,0 +1,134 @@
+package io.github.xzero3007.wobinich
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.util.concurrent.TimeUnit
+
+/**
+ * Loads packages in the background with a notification, so it goes on when
+ * the app is closed or the screen is off. Runs only on Wi-Fi (unmetered);
+ * when the Wi-Fi goes away it waits and continues where it stopped.
+ *
+ * With no region given it is the nightly update: every region on the phone
+ * whose files changed on the server, only on Wi-Fi while charging.
+ */
+class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val one = inputData.getString(REGION)
+        val regions = if (one != null) listOf(one) else runCatching { Packages.outdated(ctx) }.getOrElse { return Result.retry() }
+        if (regions.isEmpty()) return Result.success()
+        // Android may refuse a foreground service started from the background
+        // (the nightly run, a retry): then it runs in shorter turns and
+        // continues each time where it stopped.
+        runCatching { setForeground(info("Pakete werden geladen", null)) }
+        var last = 0L
+        return try {
+            for (r in regions) {
+                Packages.fetch(ctx, r, stopped = { isStopped }) { what, part ->
+                    Packages.report(status = "Lade $what …", progress = part)
+                    val now = System.currentTimeMillis()
+                    if (now - last > 1500) {
+                        last = now
+                        runCatching { notify(ctx, info(what, part)) }
+                    }
+                }
+                Packages.loaded(ctx, r)
+            }
+            Result.success()
+        } catch (e: Exception) {
+            if (runAttemptCount < 20 && (e is java.io.IOException || e.message?.contains("neu geladen") == true)) {
+                Packages.report(status = "Unterbrochen, geht gleich weiter …")
+                Result.retry()
+            } else {
+                Packages.report(error = e.message ?: e.toString(), busy = false)
+                Result.failure()
+            }
+        }
+    }
+
+    override suspend fun getForegroundInfo() = info("Pakete werden geladen", null)
+
+    private fun info(text: String, part: Float?): ForegroundInfo {
+        val ctx = applicationContext
+        channel(ctx)
+        val n = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Wo bin ich? lädt Karten")
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setSilent(true)
+            .setProgress(1000, ((part ?: 0f) * 1000).toInt(), part == null)
+            .build()
+        return ForegroundInfo(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    private fun notify(ctx: Context, fi: ForegroundInfo) {
+        ctx.getSystemService(NotificationManager::class.java)?.notify(NOTE_ID, fi.notification)
+    }
+
+    companion object {
+        private const val REGION = "region"
+        private const val CHANNEL = "downloads"
+        private const val NOTE_ID = 7
+        private const val NIGHTLY = "nightly-update"
+
+        private fun channel(ctx: Context) {
+            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL) == null) {
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "Karten laden", NotificationManager.IMPORTANCE_LOW))
+            }
+        }
+
+        /** Loads one region now (or as soon as there is Wi-Fi). */
+        fun start(context: Context, regionId: String) {
+            val req = OneTimeWorkRequestBuilder<DownloadWorker>()
+                .setInputData(workDataOf(REGION to regionId))
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+                .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork("download-$regionId", ExistingWorkPolicy.KEEP, req)
+        }
+
+        /** The nightly update: once a day, first around 3 am, on Wi-Fi while charging. Off removes it. */
+        fun schedule(context: Context) {
+            val wm = WorkManager.getInstance(context)
+            if (!Prefs.nightly(context)) {
+                wm.cancelUniqueWork(NIGHTLY)
+                return
+            }
+            val now = LocalDateTime.now()
+            var at = now.with(LocalTime.of(3, 0))
+            if (!at.isAfter(now)) at = at.plusDays(1)
+            val req = PeriodicWorkRequestBuilder<DownloadWorker>(24, TimeUnit.HOURS, 3, TimeUnit.HOURS)
+                .setInitialDelay(Duration.between(now, at).toMinutes(), TimeUnit.MINUTES)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.UNMETERED)
+                        .setRequiresCharging(true)
+                        .build(),
+                )
+                .build()
+            wm.enqueueUniquePeriodicWork(NIGHTLY, ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+    }
+}

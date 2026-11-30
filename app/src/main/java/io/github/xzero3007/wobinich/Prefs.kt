@@ -22,6 +22,13 @@ object Prefs {
 
     fun setRegion(context: Context, id: String) = prefs(context).edit().putString("region", id).apply()
 
+    /** True when the shown region's map is on the phone. */
+    fun hasRegion(context: Context) = Packages.mapFile(context, region(context)) != null
+
+    /** Packages updated by themselves at night (Wi-Fi and charging). On by default. */
+    fun nightly(context: Context) = prefs(context).getBoolean("nightly", true)
+    fun setNightly(context: Context, on: Boolean) = prefs(context).edit().putBoolean("nightly", on).apply()
+
     fun hash(context: Context, region: String, file: String): String? =
         prefs(context).getString("hash:$region/$file", null)
 
