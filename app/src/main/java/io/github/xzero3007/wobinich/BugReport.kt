@@ -217,6 +217,34 @@ object Reports {
             .onFailure { Toast.makeText(context, "Teilen geht hier nicht.", Toast.LENGTH_SHORT).show() }
     }
 
+    /**
+     * Text and pictures as one ZIP file in Downloads/Wo bin ich, to attach
+     * anywhere (a chat in the browser, a mail). Returns its name, or null.
+     */
+    fun saveZip(context: Context, r: Report): String? = runCatching {
+        val stamp = SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.GERMANY).format(Date(r.created))
+        val name = "Fehlerbericht-$stamp.zip"
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Wo bin ich")
+        }
+        val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("kein Platz")
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("bericht.txt"))
+                zip.write(text(r).toByteArray())
+                zip.closeEntry()
+                for (img in r.images) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(img))
+                    imageFile(context, r, img).inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+        name
+    }.getOrNull()
+
     fun copy(context: Context, text: String) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText("Fehlerbericht", text))
@@ -360,21 +388,33 @@ fun ReportScreen(start: Report, onClose: () -> Unit) {
                     }
                 }
                 Text(
-                    "Die App schickt selbst nichts. „Teilen“ legt den Text in die Zwischenablage und gibt Text und Bilder zusammen weiter, zum Beispiel an die Claude-App, Mail oder einen Messenger.",
+                    "Die App schickt selbst nichts. „Als ZIP speichern“ legt Text und Bilder als eine Datei in Downloads/Wo bin ich, die du überall anhängen kannst. „Teilen“ gibt sie an eine App weiter.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { Reports.delete(context, report.id); onClose() }) {
-                    Text("Löschen", color = MaterialTheme.colorScheme.error)
-                }
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = {
                     Reports.copy(context, Reports.text(report))
                     Toast.makeText(context, "Text kopiert.", Toast.LENGTH_SHORT).show()
-                }) { Text("Kopieren") }
-                Button(onClick = { Reports.share(context, report) }, modifier = Modifier.weight(1f)) { Text("Teilen …") }
+                }) { Text("Text kopieren") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = {
+                    val name = Reports.saveZip(context, report)
+                    Reports.copy(context, Reports.text(report))
+                    Toast.makeText(
+                        context,
+                        if (name != null) "Gespeichert: Downloads/Wo bin ich/$name. Der Text ist auch kopiert." else "Speichern ging nicht.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }) { Text("Als ZIP speichern") }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { Reports.delete(context, report.id); onClose() }) {
+                    Text("Löschen", color = MaterialTheme.colorScheme.error)
+                }
+                OutlinedButton(onClick = { Reports.share(context, report) }, modifier = Modifier.weight(1f)) { Text("Teilen …") }
             }
         }
     }
