@@ -78,13 +78,25 @@ object Router {
             .put("directions_options", JSONObject().put("language", "de-DE").put("units", "kilometers"))
         val raw = try {
             // The smallest region on the phone holding start and destination.
-            engine(context, Regions.covering(context, from, to) ?: Prefs.region(context)).routeRaw(request.toString())
+            engine(context, regionFor(context, from, to)).routeRaw(request.toString())
         } catch (e: RouteError) {
             throw e
         } catch (e: Exception) {
             throw RouteError(explain(e))
         }
         return parse(raw, mode)
+    }
+
+    /**
+     * The smallest region on the phone whose routing file is there and holds
+     * start and destination; a map loaded without its routing file yet (a
+     * download still running) does not count.
+     */
+    private fun regionFor(context: Context, from: Pt, to: Pt): String {
+        val withRouting = Regions.installed(context).filter { file(context, it.id) != null }
+        return withRouting.filter { it.contains(from.lat, from.lon) && it.contains(to.lat, to.lon) }.minByOrNull { it.area }?.id
+            ?: withRouting.filter { it.contains(from.lat, from.lon) }.minByOrNull { it.area }?.id
+            ?: Prefs.region(context)
     }
 
     private fun point(p: Pt) = JSONObject().put("lat", p.lat).put("lon", p.lon)
@@ -95,7 +107,7 @@ object Router {
         return when {
             "171" in text || "No suitable edges" in text -> "Start oder Ziel liegt zu weit von einem Weg entfernt oder außerhalb des Pakets."
             "442" in text || "No path could be found" in text -> "Dafür gibt es keinen Weg mit diesem Verkehrsmittel."
-            "154" in text || "exceeds the max distance" in text -> "Die Strecke ist für dieses Verkehrsmittel zu lang."
+            "154" in text || "exceeds the max distance" in text -> "Die Strecke ist für dieses Verkehrsmittel zu lang (zu Fuß bis 250 km, Rad bis 500 km). Nimm Auto oder Bus & Bahn."
             else -> "Kein Weg gefunden (${text.trim().take(120)})."
         }
     }

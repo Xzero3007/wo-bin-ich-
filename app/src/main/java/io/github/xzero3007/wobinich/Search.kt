@@ -220,17 +220,20 @@ object Search {
         // Towns of the other regions on the phone, so "Berlin" is found from Köln.
         val words = terms(query)
         if (words.isEmpty() || words.any { it.first().isDigit() }) return local
-        val towns = allRegions(context).filter { it != here }.flatMap { r ->
+        // Also towns of the shown package outside the box (Berlin in the Germany package).
+        val towns = allRegions(context).flatMap { r ->
             val db = dbFor(context, r) ?: return@flatMap emptyList()
             runCatching {
+                // Through the text index: a plain LIKE over all of Germany's places is far too slow.
                 db.rawQuery(
-                    "SELECT id, kind, name, category, street, housenumber, postcode, city, lat, lon FROM place " +
-                        "WHERE kind = 'locality' AND category IN ('city', 'town') AND " +
-                        words.joinToString(" AND ") { "lower(name) LIKE ?" } + " ORDER BY (category = 'city') DESC LIMIT 5",
-                    words.map { "$it%" }.toTypedArray(),
+                    "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
+                        "FROM place_search s JOIN place p ON p.id = s.docid WHERE place_search MATCH ? " +
+                        "AND p.kind = 'locality' AND p.category IN ('city', 'town') ORDER BY (p.category = 'city') DESC LIMIT 5",
+                    arrayOf(words.joinToString(" ") { "name:$it*" }),
                 ).use { read(it, lat, lon) }
             }.getOrDefault(emptyList())
-        }.map { it.copy(id = -1000 - it.id) } // ids of another file must not clash
+                .map { if (r == here) it else it.copy(id = -1000 - it.id) } // ids of another file must not clash
+        }
         val known = local.filter { it.kind == "locality" }
         return local + towns.filter { t -> known.none { it.name == t.name && metres(it.lat, it.lon, t.lat, t.lon) < 5000 } }
     }

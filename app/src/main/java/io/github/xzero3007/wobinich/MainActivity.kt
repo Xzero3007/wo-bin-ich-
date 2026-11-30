@@ -674,6 +674,8 @@ private fun App(
     var pendingFrom by remember { mutableStateOf<Pair<String, Pt>?>(null) }
     // The route starts at a stop: stops are searched first, station to station goes by train.
     var fromIsStop by remember { mutableStateOf(false) }
+    // The destination for which the way of travel was set to car because it is far.
+    var farSwitched by remember { mutableStateOf<Place?>(null) }
     var namingNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.revision) { if (state.revision > 0) onPackagesChanged() }
@@ -828,6 +830,13 @@ private fun App(
         val to = routeTo ?: return@LaunchedEffect
         val from = routeFrom ?: return@LaunchedEffect
         val dest = Pt(to.lat, to.lon)
+        // Far away on foot or by bike (Köln → Berlin): by car, once per destination; the user can switch back.
+        val far = Search.metres(from.lat, from.lon, dest.lat, dest.lon)
+        if (farSwitched != to && ((mode == Mode.FOOT && far > 50_000) || (mode == Mode.BIKE && far > 150_000))) {
+            farSwitched = to
+            mode = Mode.CAR
+            return@LaunchedEffect
+        }
         routeBusy = true
         routeError = null
         if (mode == Mode.TRANSIT) {
