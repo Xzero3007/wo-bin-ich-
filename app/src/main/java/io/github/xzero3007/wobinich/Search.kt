@@ -55,6 +55,23 @@ data class SavedPlace(val name: String, val lat: Double, val lon: Double)
 /** A town or city the search can be limited to. */
 data class City(val name: String, val lat: Double, val lon: Double)
 
+/** A favourite in the "Wo?" list: a whole town (district null) or one district of it. */
+data class WhereFav(val town: City, val district: District? = null) {
+    val label get() = if (district == null) "Ganz ${town.name}" else "${town.name} › ${district.name}"
+    fun line() = listOf(town.name, town.lat, town.lon, district?.name ?: "", district?.lat ?: 0.0, district?.lon ?: 0.0, district?.radius ?: 0.0)
+        .joinToString("|") { it.toString().replace("|", " ").replace("\n", " ") }
+
+    companion object {
+        fun parse(line: String): WhereFav? {
+            val f = line.split("|")
+            if (f.size < 7) return null
+            val town = City(f[0], f[1].toDoubleOrNull() ?: return null, f[2].toDoubleOrNull() ?: return null)
+            val d = if (f[3].isBlank()) null else District(f[3], f[4].toDoubleOrNull() ?: return null, f[5].toDoubleOrNull() ?: return null, f[6].toDoubleOrNull() ?: return null)
+            return WhereFav(town, d)
+        }
+    }
+}
+
 /** What the search mask looks for. */
 enum class Kind(val label: String) { ALL("Alles"), STREET("Straße"), PLACE("Ort"), TOWN("Stadt"), STOP("Haltestelle") }
 

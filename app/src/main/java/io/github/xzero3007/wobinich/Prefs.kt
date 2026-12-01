@@ -90,6 +90,13 @@ object Prefs {
 
     fun setSearchKind(context: Context, k: Kind) = prefs(context).edit().putString("search_kind", k.name).apply()
 
+    /** Favourite "where"s: a whole town, or one of its districts. Kept only on this phone. */
+    fun whereFavs(context: Context): List<WhereFav> =
+        (prefs(context).getString("where_favs", null) ?: "").lines().mapNotNull { WhereFav.parse(it) }
+
+    fun setWhereFavs(context: Context, favs: List<WhereFav>) =
+        prefs(context).edit().putString("where_favs", favs.joinToString("\n") { it.line() }).apply()
+
     /** The town the address search is limited to. Köln at first. */
     fun city(context: Context): City {
         val p = prefs(context)

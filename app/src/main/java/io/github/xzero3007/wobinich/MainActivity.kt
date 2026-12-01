@@ -13,6 +13,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.runtime.key
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -710,6 +714,11 @@ private fun App(
     var mapOff by remember { mutableStateOf(Prefs.mapOff(context)) }
     var searchFocused by remember { mutableStateOf(false) }
     // "Ab hier" at a stop: the next route starts there instead of at the position.
+    // The route planner (Route button): start and destination, each from saved places or a search.
+    var planning by remember { mutableStateOf(false) }
+    var planStart by remember { mutableStateOf<Place?>(null) }
+    var planGoal by remember { mutableStateOf<Place?>(null) }
+    var planActive by remember { mutableStateOf<String?>(null) }
     var pendingFrom by remember { mutableStateOf<Pair<String, Pt>?>(null) }
     // The route starts at a stop: stops are searched first, station to station goes by train.
     var fromIsStop by remember { mutableStateOf(false) }
@@ -860,6 +869,24 @@ private fun App(
             routeFrom = null
             fromName = "Mein Standort"
             askLocation { locateStart() }
+        }
+    }
+
+    /** Shows the route the planner was given: from my position or a picked place, to the destination. */
+    fun beginRoute(from: Place, to: Place) {
+        routeTo = to
+        stop = null
+        pendingFrom = null
+        if (from.kind == "here") {
+            fromIsStop = false
+            routeFrom = null
+            fromName = "Mein Standort"
+            askLocation { locateStart() }
+        } else {
+            fromName = from.title
+            routeFrom = Pt(from.lat, from.lon)
+            fromIsStop = from.kind == "stop"
+            if (fromIsStop && to.kind == "stop") mode = Mode.TRANSIT
         }
     }
 
@@ -1190,11 +1217,8 @@ private fun App(
             RouteTop(
                 to = routeTo!!,
                 fromName = fromName,
-                saved = saved,
                 mode = mode,
                 nav = if (navigating) nav else null,
-                onFromHere = { fromName = "Mein Standort"; routeFrom = null; fromIsStop = false; askLocation { locateStart() } },
-                onFromSaved = { sp -> fromName = sp.name; routeFrom = Pt(sp.lat, sp.lon); fromIsStop = false },
                 onMode = { mode = it },
                 timeLabel = timeLabel(transitAt, arriveBy),
                 onTime = { pickTime = true },
@@ -1223,6 +1247,49 @@ private fun App(
                 onNow = { transitAt = null; arriveBy = false; pickTime = false },
                 onDone = { at, arrive -> transitAt = at; arriveBy = arrive; pickTime = false },
             )
+        }
+
+        if (planning) {
+            ModalBottomSheet(
+                onDismissRequest = { planning = false },
+                sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                RoutePlanner(
+                    start = planStart,
+                    goal = planGoal,
+                    active = planActive,
+                    onActive = { planActive = it },
+                    onSwap = { val a = planStart; planStart = planGoal; planGoal = a },
+                    onClose = { planning = false },
+                    onReport = { sheet ->
+                        onReportFromMap(listOf("Route planen", lastAction()).filter { it.isNotBlank() }.joinToString(", "), sheet) { report = it; planning = false }
+                    },
+                    onShow = {
+                        val a = planStart; val b = planGoal
+                        if (a != null && b != null) { planning = false; beginRoute(a, b) }
+                    },
+                ) { which ->
+                    PlacePicker(
+                        title = if (which == "from") "Start" else "Ziel",
+                        city = city,
+                        resolve = ::resolve,
+                        saved = saved,
+                        offerHere = which == "from",
+                        stationsAround = if (mode == Mode.TRANSIT) (planStart?.takeIf { it.kind != "here" }?.let { Pt(it.lat, it.lon) } ?: Pt(city.lat, city.lon)) else null,
+                        onHere = { planStart = herePlace(); planActive = if (planGoal == null) "to" else null },
+                        onPick = { p ->
+                            if (which == "from") {
+                                planStart = p
+                                planActive = if (planGoal == null) "to" else null
+                            } else {
+                                planGoal = p
+                                planActive = if (planStart == null) "from" else null
+                            }
+                        },
+                        header = false,
+                    )
+                }
+            }
         }
 
         picking?.let { which ->
@@ -1276,10 +1343,11 @@ private fun App(
                     modifier = Modifier.background(Color(0xAAFFFFFF)).padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (routeTo == null) {
-                        // A route without searching first: asks for the destination.
-                        FloatingActionButton(onClick = { picking = "to" }) {
+                // With a route, nothing but the route lies over the map.
+                if (routeTo == null) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    run {
+                        // A route without searching first: start and destination in the planner.
+                        FloatingActionButton(onClick = { planStart = herePlace(); planGoal = null; planActive = "to"; planning = true }) {
                             Text("Route", fontWeight = FontWeight.Bold)
                         }
                     }
@@ -1321,7 +1389,6 @@ private fun App(
                     },
                     onGo = { startNavigation() },
                     onStop = { stopNavigation() },
-                    onClose = { closeRoute() },
                 )
             } else if (stop != null) {
                 StopCard(
@@ -1689,11 +1756,8 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
 private fun RouteTop(
     to: Place,
     fromName: String,
-    saved: List<SavedPlace>,
     mode: Mode,
     nav: NavState?,
-    onFromHere: () -> Unit,
-    onFromSaved: (SavedPlace) -> Unit,
     onMode: (Mode) -> Unit,
     timeLabel: String,
     onTime: () -> Unit,
@@ -1717,68 +1781,47 @@ private fun RouteTop(
                     Text(next?.instruction ?: "Ziel erreicht", style = MaterialTheme.typography.titleMedium)
                 }
             }
-        } else {
-        Card(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // ← closes the route, as the back gesture does.
-                IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, contentDescription = "Route schließen") }
-                Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    // Tap either line to type another start or destination.
-                    Text(
-                        "Von: $fromName ✎",
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onPickFrom).padding(vertical = 6.dp),
-                    )
-                    Text(
-                        "Nach: ${to.title} ✎",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onPickTo).padding(vertical = 6.dp),
-                    )
+            return@Column
+        }
+        // One slim bar: nothing else lies over the map while a route shows.
+        Surface(shape = RoundedCornerShape(18.dp), shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(bottom = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, contentDescription = "Route schließen") }
+                    Column(Modifier.weight(1f)) {
+                        // Tap either line to choose another start or destination.
+                        Text(
+                            "$fromName ✎",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onPickFrom).padding(vertical = 4.dp),
+                        )
+                        Text(
+                            "${to.title} ✎",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable(onClick = onPickTo).padding(vertical = 4.dp),
+                        )
+                    }
+                    IconButton(onClick = { onSwap?.invoke() }, enabled = onSwap != null) {
+                        Text("⇅", style = MaterialTheme.typography.titleLarge)
+                    }
                 }
-                IconButton(onClick = { onSwap?.invoke() }, enabled = onSwap != null) {
-                    Text("⇅", style = MaterialTheme.typography.titleLarge)
+                Row(Modifier.padding(start = 48.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (m in Mode.entries) {
+                        val icon = when (m) { Mode.FOOT -> "🚶"; Mode.BIKE -> "🚲"; Mode.CAR -> "🚗"; Mode.TRANSIT -> "🚆" }
+                        FilterChip(selected = mode == m, onClick = { onMode(m) }, label = { Text(icon) })
+                    }
+                    if (mode == Mode.TRANSIT) {
+                        Spacer(Modifier.weight(1f))
+                        AssistChip(onClick = onTime, label = { Text("$timeLabel ▾", maxLines = 1) })
+                    }
                 }
             }
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = fromName == "Mein Standort",
-                    onClick = onFromHere,
-                    label = { Text("Ab meinem Standort") },
-                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
-            }
-            items(saved) { sp ->
-                FilterChip(
-                    selected = fromName == sp.name,
-                    onClick = { onFromSaved(sp) },
-                    label = { Text("Ab ${sp.name}") },
-                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
-            }
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(Mode.entries) { m ->
-                FilterChip(
-                    selected = mode == m,
-                    onClick = { onMode(m) },
-                    label = { Text(m.label) },
-                    colors = FilterChipDefaults.filterChipColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
-            }
-        }
-        if (mode == Mode.TRANSIT) {
-            AssistChip(
-                onClick = onTime,
-                label = { Text("$timeLabel ▾") },
-                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
-            )
-        }
         }
     }
 }
@@ -1798,64 +1841,104 @@ private fun RouteCard(
     onTrip: (Int) -> Unit,
     onGo: () -> Unit,
     onStop: () -> Unit,
-    onClose: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Three heights, pulled by the grip or tapped: 0 only the summary (the map is free),
+    // 1 the connections or turns, 2 nearly the whole screen.
+    var level by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(1) }
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val listMax = if (level == 2) (screen * 0.62f).dp else 240.dp
+    var pulled by remember { mutableStateOf(0f) }
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { pulled = 0f },
+                            onDragEnd = {
+                                if (pulled < -40) level = minOf(2, level + 1)
+                                if (pulled > 40) level = maxOf(0, level - 1)
+                            },
+                        ) { _, dy -> pulled += dy }
+                    }
+                    .clickable { level = if (level == 2) 0 else level + 1 }
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.width(40.dp).height(5.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(3.dp)))
+            }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (navigating && nav != null) {
-                Text("Noch ${Geo.distanceText(nav.left)}", style = MaterialTheme.typography.titleMedium)
-            } else if (route != null) {
-                Text(
-                    "${Geo.durationText(route.time)} · ${Geo.distanceText(route.length)}",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                LazyColumn(Modifier.heightIn(max = 200.dp)) {
-                    items(route.maneuvers) { m ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                            Text(m.instruction, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            if (m.length > 0) Text(Geo.distanceText(m.length), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            } else if (trips.isNotEmpty()) {
-                LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                    items(trips.size) { i ->
-                        val t = trips[i]
-                        Column(Modifier.fillMaxWidth().clickable { onTrip(i) }.padding(vertical = 8.dp)) {
+            // The summary and the buttons are always there.
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val shown = trips.getOrNull(trip ?: 0)
+                Column(Modifier.weight(1f)) {
+                    when {
+                        navigating && nav != null -> Text("Noch ${Geo.distanceText(nav.left)}", style = MaterialTheme.typography.titleMedium)
+                        route != null -> Text("${Geo.durationText(route.time)} · ${Geo.distanceText(route.length)}", style = MaterialTheme.typography.titleMedium)
+                        shown != null -> {
+                            Text("${Geo.durationText(shown.seconds)} · an ${shown.end}", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "${t.start} – ${t.end} · ${Geo.durationText(t.seconds)} · ${if (t.transfers == 0) "direkt" else "${t.transfers}× umsteigen"}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (trip == i) FontWeight.Bold else FontWeight.Normal,
-                            )
-                            Text(
-                                t.legs.filter { !it.walk }.joinToString(" → ") { it.line.ifBlank { Transit.modeName(it.mode) } },
+                                "ab ${shown.start} · " + shown.legs.filter { !it.walk }.joinToString(" → ") { it.line.ifBlank { Transit.modeName(it.mode) } },
                                 style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            if (trip == i) {
-                                for (l in t.legs) {
-                                    val what = if (l.walk) "${Transit.modeName(l.mode)} ${if (l.distance > 0) Geo.distanceText(l.distance) else ""}".trim()
-                                    else "${Transit.modeName(l.mode)} ${l.line}${if (l.headsign.isNotBlank()) " Richtung ${l.headsign}" else ""}"
-                                    val late = if (l.plannedStart.isNotBlank()) " (statt ${l.plannedStart})" else ""
-                                    val track = if (l.track.isNotBlank()) ", Gleis ${l.track}" else ""
-                                    Text("${l.start}$late ${l.from}$track", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
-                                    Text("   $what → ${l.to} (an ${l.end})", style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
                         }
                     }
                 }
-                Text("Verbindungen: Transitous", style = MaterialTheme.typography.labelSmall)
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (navigating) {
                     Button(onClick = onStop) { Text("Beenden") }
                 } else if (route != null) {
                     Button(onClick = onGo) { Text("Los") }
                 }
-                OutlinedButton(onClick = onVoice) { Text(if (voiceOn) "Ansagen: an" else "Ansagen: aus") }
-                if (!navigating) OutlinedButton(onClick = onClose) { Text("Schließen") }
+            }
+            if (level > 0) {
+                if (route != null && !navigating) {
+                    LazyColumn(Modifier.heightIn(max = listMax)) {
+                        items(route.maneuvers) { m ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Text(m.instruction, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                if (m.length > 0) Text(Geo.distanceText(m.length), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                } else if (trips.isNotEmpty()) {
+                    LazyColumn(Modifier.heightIn(max = listMax)) {
+                        items(trips.size) { i ->
+                            val t = trips[i]
+                            Column(Modifier.fillMaxWidth().clickable { onTrip(i) }.padding(vertical = 8.dp)) {
+                                Text(
+                                    "${t.start} – ${t.end} · ${Geo.durationText(t.seconds)} · ${if (t.transfers == 0) "direkt" else "${t.transfers}× umsteigen"}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (trip == i) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                Text(
+                                    t.legs.filter { !it.walk }.joinToString(" → ") { it.line.ifBlank { Transit.modeName(it.mode) } },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (trip == i) {
+                                    for (l in t.legs) {
+                                        val what = if (l.walk) "${Transit.modeName(l.mode)} ${if (l.distance > 0) Geo.distanceText(l.distance) else ""}".trim()
+                                        else "${Transit.modeName(l.mode)} ${l.line}${if (l.headsign.isNotBlank()) " Richtung ${l.headsign}" else ""}"
+                                        val late = if (l.plannedStart.isNotBlank()) " (statt ${l.plannedStart})" else ""
+                                        val track = if (l.track.isNotBlank()) ", Gleis ${l.track}" else ""
+                                        Text("${l.start}$late ${l.from}$track", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                                        Text("   $what → ${l.to} (an ${l.end})", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("Verbindungen: Transitous", style = MaterialTheme.typography.labelSmall)
+                }
+                if (route != null || navigating) {
+                    OutlinedButton(onClick = onVoice) { Text(if (voiceOn) "Ansagen: an" else "Ansagen: aus") }
+                }
             }
         }
     }
@@ -1956,6 +2039,72 @@ private fun TimeDialog(
  * addresses, streets and places of the chosen town as you type. A street
  * fills the field so a house number can follow.
  */
+/** "Mein Standort" as a route's start: the position is asked for when the route is shown. */
+private fun herePlace() = Place(-1, "here", "Mein Standort", null, null, null, null, null, 0.0, 0.0, 0.0)
+
+/**
+ * The route planner: start and destination, each tapped to choose it (my
+ * position, a saved place or a search below). With both set, "Route zeigen".
+ */
+@Composable
+private fun RoutePlanner(
+    start: Place?,
+    goal: Place?,
+    active: String?,
+    onActive: (String?) -> Unit,
+    onSwap: () -> Unit,
+    onClose: () -> Unit,
+    onReport: (android.view.View) -> Unit,
+    onShow: () -> Unit,
+    picker: @Composable (String) -> Unit,
+) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    BackHandler(enabled = active != null && start != null && goal != null) { onActive(null) }
+    Column(Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück") }
+            Text("Route planen", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { onReport(view) }) { Text("🐞") }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                @Composable
+                fun field(which: String, label: String, p: Place?) {
+                    val on = active == which
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().clickable { onActive(which) },
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                p?.title ?: if (which == "from") "Start wählen" else "Ziel wählen",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (p == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                field("from", "START", start)
+                field("to", "ZIEL", goal)
+            }
+            // My position can only be a start: swapping needs two places.
+            IconButton(onClick = onSwap, enabled = start != null && goal != null && start.kind != "here") {
+                Text("⇅", style = MaterialTheme.typography.titleLarge)
+            }
+        }
+        if (active == null && start != null && goal != null) {
+            Button(onClick = onShow, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("Route zeigen") }
+        }
+        if (active != null) {
+            Box(Modifier.weight(1f)) { key(active) { picker(active) } }
+        }
+    }
+}
+
 @Composable
 private fun PlacePicker(
     title: String,
@@ -1972,6 +2121,8 @@ private fun PlacePicker(
     onReport: ((android.view.View) -> Unit)? = null,
     /** Closes the sheet (the ← beside the title). */
     onClose: () -> Unit = {},
+    /** False inside the route planner, which has its own title row. */
+    header: Boolean = true,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -2002,8 +2153,8 @@ private fun PlacePicker(
         }
         searched = true
     }
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = if (header) 16.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (header) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // ← closes "Wo?" first, then the sheet; the back gesture does the same.
             IconButton(onClick = { if (whereOpen) whereOpen = false else onClose() }) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "Zurück")
@@ -2161,6 +2312,12 @@ private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit)
     var filter by remember { mutableStateOf("") }
     var districts by remember(town) { mutableStateOf<List<District>>(emptyList()) }
     var others by remember { mutableStateOf<List<City>>(emptyList()) }
+    var favs by remember { mutableStateOf(Prefs.whereFavs(context)) }
+    fun isFav(f: WhereFav) = favs.any { it.town.name == f.town.name && it.district?.name == f.district?.name }
+    fun toggle(f: WhereFav) {
+        favs = if (isFav(f)) favs.filterNot { it.town.name == f.town.name && it.district?.name == f.district?.name } else favs + f
+        Prefs.setWhereFavs(context, favs)
+    }
     LaunchedEffect(town) {
         districts = withContext(Dispatchers.IO) { runCatching { Search.districts(context, town) }.getOrDefault(emptyList()) }
     }
@@ -2172,17 +2329,31 @@ private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit)
         }
     }
     @Composable
-    fun row(text: String, sub: String?, chosen: Boolean, onClick: () -> Unit) {
+    fun row(text: String, sub: String?, chosen: Boolean, fav: WhereFav? = null, onClick: () -> Unit) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onClick)
                 .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = if (fav != null) 0.dp else 16.dp, top = if (fav != null) 0.dp else 12.dp, bottom = if (fav != null) 0.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text, Modifier.weight(1f), fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal)
             if (sub != null) Text(sub, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (fav != null) {
+                // ☆ keeps this town or district at the top of the list; ★ takes it out again.
+                val on = isFav(fav)
+                IconButton(onClick = { toggle(fav) }) {
+                    Text(if (on) "★" else "☆", color = if (on) Color(0xFFE0A526) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleLarge)
+                }
+            }
         }
     }
+    @Composable
+    fun header(text: String) = Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
+    )
     val f = filter.trim().lowercase()
     val shown = districts.filter { f.isEmpty() || it.name.lowercase().contains(f) }
     Column {
@@ -2194,7 +2365,19 @@ private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit)
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         )
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
-            item { row("Ganz ${town.name}", "ganze Stadt", current == null || current.type == Area.TOWN) { onPick(null, town) } }
+            val favShown = favs.filter { f.isEmpty() || it.label.lowercase().contains(f) }
+            if (favShown.isNotEmpty()) {
+                item { header("★ FAVORITEN") }
+                items(favShown, key = { "f:${it.label}" }) { fv ->
+                    val chosen = if (fv.district == null) fv.town.name == town.name && (current == null || current.type == Area.TOWN)
+                    else current?.type == Area.DISTRICT && current.label == fv.label
+                    row(fv.label, if (fv.district == null) "ganze Stadt" else "Ortsteil", chosen, fv) {
+                        if (fv.district == null) onPick(null, fv.town) else onPick(Area.district(fv.town, fv.district), fv.town)
+                    }
+                }
+                item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+            }
+            item { row("Ganz ${town.name}", "ganze Stadt", current == null || current.type == Area.TOWN, WhereFav(town)) { onPick(null, town) } }
             if (f.isEmpty()) {
                 item { row("Hier auf der Karte", "sichtbarer Ausschnitt", current?.type == Area.VIEW) { onPick(Area(Area.VIEW, "Hier auf der Karte", 0.0, 0.0, null, town), town) } }
                 item { row("Überall", "Nächste zuerst", current?.type == Area.EVERYWHERE) { onPick(Area(Area.EVERYWHERE, "Überall", 0.0, 0.0, null, town), town) } }
@@ -2208,7 +2391,7 @@ private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit)
                 )
             }
             items(shown, key = { "d:${it.name}" }) { d ->
-                row(d.name, "Ortsteil", current?.type == Area.DISTRICT && current.label.endsWith("› ${d.name}")) { onPick(Area.district(town, d), town) }
+                row(d.name, "Ortsteil", current?.type == Area.DISTRICT && current.label.endsWith("› ${d.name}"), WhereFav(town, d)) { onPick(Area.district(town, d), town) }
             }
             if (others.isNotEmpty()) item {
                 Text(
@@ -2218,7 +2401,7 @@ private fun WhereList(town: City, current: Area?, onPick: (Area?, City) -> Unit)
                     modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
                 )
             }
-            items(others, key = { "c:${it.name}:${it.lat}" }) { c -> row(c.name, "ganze Stadt", false) { onPick(null, c) } }
+            items(others, key = { "c:${it.name}:${it.lat}" }) { c -> row(c.name, "ganze Stadt", false, WhereFav(c)) { onPick(null, c) } }
             if (districts.isEmpty() && f.isEmpty()) item {
                 Text(
                     "Für ${town.name} kennt das Suchpaket keine Ortsteile.",
