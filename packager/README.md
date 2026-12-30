@@ -80,6 +80,22 @@ lat, lon, `cell`) and an FTS4 table `place_search` over its text
 point, then sorts by real distance. Categories (bar, gym, supermarket, …):
 `index/categories.json`. Only what Android's own SQLite has is used.
 
+Schema 2 (meta `schema`) adds tables that apps of schema 1 do not read, so
+they keep working with a new package:
+
+| Table | What |
+| --- | --- |
+| `tag` | per place: `cuisine` (OSM `cuisine`, one row per value: `italian;pizza` gives two), `feature` (`vegetarisch`, `vegan`, `aussen`, `24h`, `notaufnahme`, `iata`, `rollstuhl`) and `alt` (`alt_name`, `short_name`, `official_name`, `loc_name`, `name:de`, `iata`) |
+| `alt_search` | FTS4 over the other names, docid = the place's id ("BER" finds the airport) |
+| `spot` | places without a name: toilets, drinking water, defibrillators |
+| `word` | every word of the names, folded (lower case, no accents), with its count, for the app's typo search |
+
+Places mapped as multipolygons (big airports, hospitals, zoos) are taken
+too, from the middle of their outer ways (`relation_places`). ATMs, parcel
+lockers, fuel and charging stations without a name take their brand or
+operator. Tests: `python3 -m unittest discover -s index` (needs pyosmium for
+the build test).
+
 ## Complete addresses
 
 OpenStreetMap lacks house numbers in places. The surveying offices publish
