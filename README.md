@@ -11,7 +11,7 @@ come next.
 
 ## Install (test builds)
 
-Every change on `main` builds an APK on GitHub: open
+Every change on `main` is built on GitHub and signed on the owner's PC: open
 [Releases](https://github.com/Xzero3007/wo-bin-ich-/releases), download the
 newest `wo-bin-ich-….apk` on the phone and install it. In the app, open
 **Pakete**, enter the home server's address (for example
@@ -21,9 +21,14 @@ download continues where it stopped. At night (around 3 am, on Wi-Fi while
 charging) the app updates the packages on the phone by itself; this can be
 switched off in the settings.
 
-The test builds are signed with a key kept in this repo
-(`app/test.keystore`), so each build installs over the last one. Before the
-app is shared beyond testing it gets a private key.
+### Signing
+
+The signing key is neither in this repo nor on GitHub. GitHub leaves each
+build of `main` as an unsigned pre-release (`unsigniert-v0.1.N`); the owner
+signs it on their PC and publishes it as `v0.1.N`. Up to 0.1.61 the builds were
+signed with a public test key. Later ones carry a certificate history from
+that key to the private one, so they install over the old app and its data
+stays; the test key can no longer sign updates for them.
 
 ## Goals
 

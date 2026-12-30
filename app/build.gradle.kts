@@ -19,25 +19,11 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
-    signingConfigs {
-        // A fixed test key kept in the repo, so every build from GitHub can
-        // be installed over the previous one. Replace with a private key
-        // (as a GitHub secret) before the app is shared beyond testing.
-        create("test") {
-            storeFile = file("test.keystore")
-            storePassword = "wobinich"
-            keyAlias = "test"
-            keyPassword = "wobinich"
-        }
-    }
-
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("test")
-        }
+        // Stays unsigned here: the key is only on the owner's PC, never in this
+        // repo or on GitHub (README, "Signing").
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("test")
         }
     }
 
