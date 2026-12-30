@@ -687,6 +687,24 @@ object Search {
         }.getOrNull() ?: 1
     }
 
+    private val cuisineCache = java.util.WeakHashMap<SQLiteDatabase, List<String>>()
+
+    /** The package's 150 most frequent cuisines (for the local AI's list); empty for older packages. */
+    @Synchronized
+    fun topCuisines(context: Context, lat: Double, lon: Double): List<String> {
+        val db = dbAt(context, lat, lon) ?: return emptyList()
+        if (schema(db) < 2) return emptyList()
+        return cuisineCache.getOrPut(db) {
+            runCatching {
+                db.rawQuery("SELECT value FROM tag WHERE key = 'cuisine' GROUP BY value ORDER BY count(*) DESC LIMIT 150", null).use { c ->
+                    val out = ArrayList<String>()
+                    while (c.moveToNext()) out += c.getString(0)
+                    out
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
     /** True when the package around this point is new enough for the overviews' new kinds. */
     fun hasExtras(context: Context, lat: Double, lon: Double): Boolean = dbAt(context, lat, lon)?.let { schema(it) >= 2 } ?: false
 

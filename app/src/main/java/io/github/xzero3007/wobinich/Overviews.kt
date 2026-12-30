@@ -28,6 +28,10 @@ data class OrtSuche(
     val suchworte: List<String> = emptyList(),
     /** How the cuisines were named ("italienisch"), for [text]. */
     val kuechenText: List<String> = emptyList(),
+    /** A proper name the AI made out ("Flughafen Berlin Brandenburg"), searched as text. */
+    val name: String = "",
+    /** True when the local AI read it, not the word list. */
+    val vonKi: Boolean = false,
 ) {
     val empty get() = kategorien.isEmpty() && kuechen.isEmpty() && merkmale.isEmpty()
 
@@ -36,7 +40,8 @@ data class OrtSuche(
         kategorien.map { Labels.of(it) } +
             kuechenText.ifEmpty { kuechen.take(1).mapNotNull { Words.cuisineLabel(it) } } +
             merkmale.map { Words.featureLabel(it) }
-        ).distinct().joinToString(", ") + if (ort.isNotBlank()) " in $ort" else ""
+        ).distinct().joinToString(", ").let { if (name.isNotBlank()) listOf(it, "„$name“").filter { t -> t.isNotBlank() }.joinToString(", ") else it } +
+            if (ort.isNotBlank()) " in $ort" else ""
 }
 
 /** German names of the index categories. */
@@ -253,6 +258,13 @@ object Words {
     )
 
     fun featureLabel(f: String) = FEATURE_LABELS[f] ?: f
+
+    /** Words in names that stand for these cuisines ("pizzeria" for pizza). */
+    fun namesFor(values: List<String>): List<String> =
+        CUISINES.values.filter { c -> c.values.first() in values }.flatMap { it.names }.distinct()
+
+    /** Every cuisine value the list knows. */
+    fun cuisineValues(): List<String> = CUISINES.values.flatMap { it.values }.distinct()
 
     fun cuisineLabel(value: String): String? = CUISINES.values.firstOrNull { value == it.values.first() }?.label
 

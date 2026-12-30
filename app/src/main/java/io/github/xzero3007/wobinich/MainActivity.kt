@@ -97,6 +97,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -667,6 +668,13 @@ private fun App(
     var textOnlyFor by remember { mutableStateOf<String?>(null) }
     var corrected by remember { mutableStateOf<String?>(null) }
     var oldPackage by remember { mutableStateOf(false) }
+    // The local AI app (search in plain words): there and trusted; what it read
+    // for which search; while it reads; why it could not.
+    var kiAvailable by remember { mutableStateOf(false) }
+    var kiWish by remember { mutableStateOf<Pair<String, OrtSuche>?>(null) }
+    var kiBusy by remember { mutableStateOf(false) }
+    var kiError by remember { mutableStateOf<String?>(null) }
+    val kiScope = androidx.compose.runtime.rememberCoroutineScope()
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
     var searched by remember { mutableStateOf(false) }
@@ -768,7 +776,11 @@ private fun App(
     LaunchedEffect(city) { if (areaPick?.type == Area.DISTRICT && areaPick?.town?.name != city.name) areaPick = null }
 
     // Searches run on the phone's search package, a moment after typing stops.
-    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, textOnlyFor, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
+    LaunchedEffect(searchFocused) {
+        if (searchFocused) kiAvailable = withContext(Dispatchers.IO) { KiSuche.verfuegbar(context) }
+    }
+    LaunchedEffect(query) { kiError = null }
+    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, textOnlyFor, kiWish, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
         if (keepResults[0]) { keepResults[0] = false; return@LaunchedEffect }
         val cat = category
         if (query.isBlank() && cat == null) {
@@ -790,7 +802,8 @@ private fun App(
                 // around the map's middle (or the named town, or the picked district).
                 fun byKind(q: String): List<Place>? {
                     if (kind != Kind.ALL && kind != Kind.PLACE) return null
-                    val w = Words.parse(q) { Search.townNamed(context, it) != null } ?: return null
+                    val w = kiWish?.takeIf { it.first == q }?.second
+                        ?: Words.parse(q) { Search.townNamed(context, it) != null } ?: return null
                     val (wLat, wLon) = w.ort.takeIf { it.isNotBlank() }?.let { Search.townNamed(context, it) }?.let { it.lat to it.lon }
                         ?: areaPick?.let { resolve(it, city) }?.let { it.lat to it.lon }
                         ?: (if (Search.metres(lat, lon, city.lat, city.lon) > 20_000) city.lat to city.lon else lat to lon)
@@ -801,7 +814,10 @@ private fun App(
                 when {
                     cat != null -> Search.nearby(context, cat.ids, lat, lon)
                     else -> {
-                        val kinds = if (textOnlyFor == query) null else byKind(query)
+                        val kinds0 = if (textOnlyFor == query) null else byKind(query)
+                        // A name the AI made out ("Flughafen Berlin Brandenburg") is searched as text too.
+                        val named = wish?.name?.takeIf { it.isNotBlank() && textOnlyFor != query }?.let { plain(it) } ?: emptyList()
+                        val kinds = if (kinds0 == null && named.isEmpty()) null else (kinds0 ?: emptyList()) + named.filter { n -> kinds0?.none { it.id == n.id } ?: true }
                         var list = (kinds ?: emptyList()) + plain(query).filter { p -> kinds?.none { it.id == p.id } ?: true }
                         if (list.isEmpty()) {
                             Search.correct(context, query, lat, lon)?.let { c ->
@@ -1218,6 +1234,38 @@ private fun App(
                 }
             }
 
+            // Search in plain words through the local AI app, only on a tap.
+            if (kiAvailable && selected == null && !whereOpen && category == null && query.trim().length >= 3 &&
+                (kind == Kind.ALL || kind == Kind.PLACE) && kiWish?.first != query
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        kiBusy -> Text("KI liest …", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp))
+                        else -> TextButton(onClick = {
+                            val asked = query
+                            val (la, lo) = center()
+                            kiBusy = true
+                            kiError = null
+                            kiScope.launch {
+                                val top = withContext(Dispatchers.IO) { runCatching { Search.topCuisines(context, la, lo) }.getOrDefault(emptyList()) }
+                                when (val r = KiSuche.fragen(context, asked, top)) {
+                                    is KiSuche.Ergebnis.Verstanden -> { textOnlyFor = null; kiWish = asked to r.suche }
+                                    is KiSuche.Ergebnis.Freigabe -> {
+                                        KiSuche.freigabeOeffnen(context, r.intent)
+                                        kiError = "Erlaube die Suche in der KI-App, dann noch einmal tippen."
+                                    }
+                                    is KiSuche.Ergebnis.Fehler -> kiError = r.text
+                                }
+                                kiBusy = false
+                            }
+                        }) { Text("Mit KI verstehen") }
+                    }
+                    kiError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
             if (selected == null && !whereOpen && (query.isNotBlank() || category != null)) {
                 Card(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     when {
@@ -1250,7 +1298,7 @@ private fun App(
                                 item {
                                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            "Verstanden: ${u.text()}",
+                                            (if (u.vonKi) "Verstanden (KI): " else "Verstanden: ") + u.text(),
                                             style = MaterialTheme.typography.labelMedium,
                                             modifier = Modifier.weight(1f),
                                         )

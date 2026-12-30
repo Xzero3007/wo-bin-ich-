@@ -30,6 +30,21 @@ signed with a public test key. Later ones carry a certificate history from
 that key to the private one, so they install over the old app and its data
 stays; the test key can no longer sign updates for them.
 
+## Search in plain words (local AI)
+
+When the local AI app is on the phone and signed with the one expected
+certificate, the search shows "Mit KI verstehen". A tap sends only the
+typed text and the app's lists of kinds, cuisines and features (art
+`ort_suche`); never the position, favourites or past searches. The answer
+is checked against those lists (`KiAntwort.kt`) and only steers the
+offline search; the AI names no places. Without the AI app nothing
+changes: the word list (`Overviews.kt`) reads "italienisch essen" by itself.
+
+A test build ("Wo bin ich Test", `io.github.xzero3007.wobinich.test`, own
+data) trusts only the AI app's test build: `./gradlew assembleProbe`, signed
+when `NURTEST_P12` and `NURTEST_PW` point to the test key, which is never in
+this repo.
+
 ## Goals
 
 - **Offline first:** map, address search, nearby places (bars, gyms,

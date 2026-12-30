@@ -17,6 +17,24 @@ android {
         // The routing engine is native code: only the phones' 64-bit ARM
         // build goes in, which keeps the APK small.
         ndk { abiFilters += listOf("arm64-v8a") }
+        // The local AI app it may ask (search in plain words): its package
+        // and the SHA-256 of the one certificate it must be signed with.
+        buildConfigField("String", "KI_PAKET", "\"app.handy.ki\"")
+        buildConfigField("String", "KI_SIEGEL", "\"c7cf6e8a0c62e3b9c77d0e0eef8614c2cb5c761ebbe67e95decaf9ad7a6ca510\"")
+        manifestPlaceholders["kiPaket"] = "app.handy.ki"
+    }
+
+    // The test build is signed with the throwaway test key, which is never
+    // in this repo: NURTEST_P12 (path) and NURTEST_PW. Without them it stays unsigned.
+    val nurTest = System.getenv("NURTEST_P12")
+    signingConfigs {
+        if (nurTest != null) create("nurTest") {
+            storeFile = file(nurTest)
+            storeType = "PKCS12"
+            keyAlias = "nur-test"
+            storePassword = System.getenv("NURTEST_PW")
+            keyPassword = System.getenv("NURTEST_PW")
+        }
     }
 
     buildTypes {
@@ -24,6 +42,19 @@ android {
         // repo or on GitHub (README, "Signing").
         release {
             isMinifyEnabled = false
+        }
+        // A test build beside the real app ("Wo bin ich Test", own data): it
+        // trusts only the test build of the AI app. ./gradlew assembleProbe
+        create("probe") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            buildConfigField("String", "KI_PAKET", "\"app.handy.ki.test\"")
+            buildConfigField("String", "KI_SIEGEL", "\"332dcf3470ea0e96ad7ebc8ede6071ea170c0f2c2c69b28b8d8a088363c2df09\"")
+            manifestPlaceholders["kiPaket"] = "app.handy.ki.test"
+            if (nurTest != null) signingConfig = signingConfigs.getByName("nurTest")
         }
     }
 
@@ -36,6 +67,8 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+        aidl = true
     }
     packaging {
         // MapLibre and Valhalla may both bring the C++ runtime.
