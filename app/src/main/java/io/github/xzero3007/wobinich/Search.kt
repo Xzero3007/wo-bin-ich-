@@ -25,6 +25,8 @@ data class Place(
     val lon: Double,
     /** Metres from the point the search was made around. */
     val distance: Double,
+    /** Other names it goes by ("BER"), from packages of schema 2. */
+    val also: List<String> = emptyList(),
 ) {
     val title: String
         get() = when (kind) {
@@ -39,7 +41,7 @@ data class Place(
                 listOfNotNull(postcode, city).joinToString(" ").ifBlank { null },
             ).joinToString(", ")
             val what = when (kind) {
-                "poi" -> Search.label(category)
+                "poi" -> Search.label(category).takeIf { it != name }
                 "street" -> "Straße"
                 "locality" -> Search.localityLabel(category)
                 "stop" -> category
@@ -146,22 +148,10 @@ object Search {
         Category("Parken", listOf("parking")),
         Category("Toiletten", listOf("toilets")),
         Category("Kultur", listOf("culture", "sight")),
-        Category("Hotels", listOf("hotel")),
+        Category("Hotels", listOf("hotel", "guest_house", "hostel")),
     )
 
-    private val LABELS = mapOf(
-        "bar" to "Bar", "cafe" to "Café", "restaurant" to "Restaurant", "fast_food" to "Imbiss",
-        "gym" to "Fitnessstudio", "sport" to "Sport", "swimming" to "Schwimmbad",
-        "supermarket" to "Supermarkt", "bakery" to "Bäcker", "kiosk" to "Kiosk",
-        "drugstore" to "Drogerie", "pharmacy" to "Apotheke", "doctor" to "Arzt",
-        "hospital" to "Krankenhaus", "atm" to "Geldautomat", "bank" to "Bank",
-        "fuel" to "Tankstelle", "charging" to "Ladestation", "parking" to "Parkplatz",
-        "bike_rental" to "Fahrradverleih", "toilets" to "Toilette", "post" to "Post",
-        "culture" to "Kultur", "hotel" to "Hotel", "sight" to "Sehenswürdigkeit",
-        "park" to "Park", "station" to "Bahnhof",
-    )
-
-    fun label(category: String?) = LABELS[category] ?: category ?: "Ort"
+    fun label(category: String?) = Labels.of(category)
 
     fun localityLabel(place: String?) = when (place) {
         "city" -> "Stadt"
@@ -324,7 +314,8 @@ object Search {
                     hits
                 }
                 val named = dbAt(context, area.lat, area.lon)
-                    ?.let { findIn(it, query, area.lat, area.lon, area.radius, limit, namesOnly = true, kinds = setOf("poi")) }
+                    ?.let { altHits(it, query, area.lat, area.lon, area.radius, 10) + findIn(it, query, area.lat, area.lon, area.radius, limit, namesOnly = true, kinds = setOf("poi")) }
+                    ?.distinctBy { it.id }
                     ?: emptyList()
                 byKind + named.filter { n -> byKind.none { it.id == n.id } }.sortedBy { it.distance }
             }
@@ -347,7 +338,7 @@ object Search {
         // "Fitn" and "Fitness" mean the button; "Barbarossaplatz" is no bar.
         fun means(label: String) = label.lowercase().let { it.startsWith(q) || q.startsWith("$it ") }
         val fromButtons = CATEGORIES.filter { means(it.label) }.flatMap { it.ids }
-        val fromLabels = LABELS.filter { (_, l) -> means(l) }.keys
+        val fromLabels = Labels.MAP.filter { (_, l) -> means(l) }.keys
         return (fromButtons + fromLabels).distinct()
     }
 
@@ -397,6 +388,9 @@ object Search {
         }
         val text = rest.joinToString(" ")
         var local = db?.let { findIn(it, text, lat, lon, radius, limit) } ?: emptyList()
+        // Another name it goes by ("BER", "Hbf"): first.
+        val alt = db?.let { altHits(it, text, lat, lon, radius?.let { r -> r * 4 }, 10) } ?: emptyList()
+        local = alt + local.filter { l -> alt.none { it.id == l.id } }
         // Little in the town: look further, first around it (60 km), then everywhere, nearest first.
         if (db != null && radius != null && local.size < 3) {
             val wider = findIn(db, text, lat, lon, radius * 4, limit).ifEmpty { findIn(db, text, lat, lon, null, limit) }
@@ -593,8 +587,15 @@ object Search {
         return out.take(limit)
     }
 
+    /** The city, town or village of exactly this name ("Köln", "koln"), the biggest; null when none. */
+    fun townNamed(context: Context, name: String): City? {
+        val want = Words.fold(name.trim())
+        if (want.length < 2) return null
+        return cities(context, name, limit = 20).firstOrNull { Words.fold(it.name) == want }
+    }
+
     /** The grid cells (as in the packager) within about [radius] metres of a point. */
-    private fun cellsAround(lat: Double, lon: Double, radius: Double): List<Long> {
+    internal fun cellsAround(lat: Double, lon: Double, radius: Double): List<Long> {
         val dLat = radius / 111_000.0
         val dLon = radius / (111_000.0 * cos(lat * PI / 180))
         val cells = ArrayList<Long>()
@@ -667,6 +668,190 @@ object Search {
             )
         }
         return out
+    }
+
+    /** Categories every package has; the others came with schema 2. */
+    private val SCHEMA1 = setOf(
+        "bar", "cafe", "restaurant", "fast_food", "gym", "sport", "swimming", "supermarket", "bakery", "kiosk",
+        "drugstore", "pharmacy", "doctor", "hospital", "atm", "bank", "fuel", "charging", "parking", "bike_rental",
+        "toilets", "post", "culture", "hotel", "sight", "park", "station",
+    )
+
+    private val schemas = java.util.WeakHashMap<SQLiteDatabase, Int>()
+
+    /** The package's schema: 2 has cuisines, other names, places without a name and the word list. */
+    @Synchronized
+    internal fun schema(db: SQLiteDatabase): Int = schemas.getOrPut(db) {
+        runCatching {
+            db.rawQuery("SELECT value FROM meta WHERE key = 'schema'", null).use { if (it.moveToFirst()) it.getString(0).toIntOrNull() else null }
+        }.getOrNull() ?: 1
+    }
+
+    /** True when the package around this point is new enough for the overviews' new kinds. */
+    fun hasExtras(context: Context, lat: Double, lon: Double): Boolean = dbAt(context, lat, lon)?.let { schema(it) >= 2 } ?: false
+
+    /** Places whose other name ("BER", "Hbf") holds every word, nearest first. Empty for older packages. */
+    private fun altHits(db: SQLiteDatabase, query: String, lat: Double, lon: Double, radius: Double?, limit: Int): List<Place> {
+        if (schema(db) < 2) return emptyList()
+        val words = terms(query).filter { !it.first().isDigit() }
+        if (words.isEmpty() || words.joinToString("").length < 2) return emptyList()
+        val k = cos(lat * PI / 180)
+        val box = radius?.let { r ->
+            val dLat = r / 111_000.0
+            val dLon = r / (111_000.0 * k)
+            " AND p.lat BETWEEN ${lat - dLat} AND ${lat + dLat} AND p.lon BETWEEN ${lon - dLon} AND ${lon + dLon}"
+        } ?: ""
+        return runCatching {
+            query(
+                db,
+                "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon " +
+                    "FROM alt_search a JOIN place p ON p.id = a.docid WHERE alt_search MATCH ?$box " +
+                    "ORDER BY ((p.lat - $lat) * (p.lat - $lat) + (p.lon - $lon) * (p.lon - $lon) * ${k * k}) LIMIT $limit",
+                arrayOf(words.joinToString(" ") { "$it*" }),
+            ).use { read(it, lat, lon) }
+        }.onFailure { if (it is android.os.OperationCanceledException) throw it }.getOrDefault(emptyList())
+            .let { withAlso(db, it) }
+    }
+
+    /** Fills in the other names of the places (for "auch „BER“" in the lists). */
+    private fun withAlso(db: SQLiteDatabase, places: List<Place>): List<Place> {
+        if (places.isEmpty() || schema(db) < 2) return places
+        val ids = places.filter { it.id > 0 }.map { it.id }
+        if (ids.isEmpty()) return places
+        val also = HashMap<Long, MutableList<String>>()
+        runCatching {
+            db.rawQuery("SELECT place, value FROM tag WHERE key = 'alt' AND place IN (${ids.joinToString(",")})", null).use { c ->
+                while (c.moveToNext()) also.getOrPut(c.getLong(0)) { ArrayList() } += c.getString(1)
+            }
+        }
+        return places.map { p -> also[p.id]?.let { p.copy(also = it.take(3)) } ?: p }
+    }
+
+    /** Ids of the places among [ids] that have this tag. */
+    private fun tagged(db: SQLiteDatabase, ids: List<Long>, key: String, value: String): Set<Long> {
+        if (ids.isEmpty() || schema(db) < 2) return emptySet()
+        return runCatching {
+            db.rawQuery("SELECT place FROM tag WHERE key = ? AND value = ? AND place IN (${ids.joinToString(",")})", arrayOf(key, value)).use { c ->
+                val out = HashSet<Long>()
+                while (c.moveToNext()) out += c.getLong(0)
+                out
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Places for an overview or a search like "italienisch essen": the kinds,
+     * cuisines and features of [s] around (lat, lon), nearest first. Looks
+     * further step by step ([radii]) until it has [enough]. A cuisine also
+     * counts when the name says it ("Pizzeria Roma" without a cuisine tag).
+     * Older packages know only the first categories and no cuisines.
+     */
+    fun kinds(
+        context: Context,
+        s: OrtSuche,
+        lat: Double,
+        lon: Double,
+        radii: List<Double> = listOf(2_000.0, 10_000.0, 30_000.0),
+        enough: Int = 10,
+        limit: Int = 150,
+        from: String = "overview",
+    ): List<Place> = cancellable(from) {
+        val db = dbAt(context, lat, lon) ?: return@cancellable emptyList()
+        val v2 = schema(db) >= 2
+        val cats = s.kategorien.filter { v2 || it in SCHEMA1 }
+        if (cats.isEmpty() || (!v2 && s.merkmale.isNotEmpty())) return@cancellable emptyList()
+        var hits = emptyList<Place>()
+        for (r in radii) {
+            hits = kindsIn(db, v2, s, cats, lat, lon, r, limit)
+            if (hits.size >= enough) break
+        }
+        if ("airport" in cats) {
+            val scheduled = tagged(db, hits.map { it.id }, "feature", "iata")
+            hits = hits.sortedBy { it.id !in scheduled }
+        }
+        withAlso(db, hits)
+    }
+
+    private fun kindsIn(db: SQLiteDatabase, v2: Boolean, s: OrtSuche, cats: List<String>, lat: Double, lon: Double, radius: Double, limit: Int): List<Place> {
+        val k = cos(lat * PI / 180)
+        val dLat = radius / 111_000.0
+        val dLon = radius / (111_000.0 * k)
+        val named = cats.filter { it !in Overviews.SPOTS }
+        val args = ArrayList<String>()
+        // Near: the grid's cells. Far (airports): one kind's rows by latitude.
+        val where = if (radius <= 30_000.0) {
+            "p.cell IN (${cellsAround(lat, lon, radius).joinToString(",")})"
+        } else {
+            "p.lat BETWEEN ${lat - dLat} AND ${lat + dLat} AND p.lon BETWEEN ${lon - dLon} AND ${lon + dLon}"
+        }
+        val out = ArrayList<Place>()
+        if (named.isNotEmpty()) {
+            var sql = "SELECT p.id, p.kind, p.name, p.category, p.street, p.housenumber, p.postcode, p.city, p.lat, p.lon FROM place p " +
+                "WHERE p.kind = 'poi' AND p.category IN (${named.joinToString(",") { "?" }}) AND $where"
+            args += named
+            val either = ArrayList<String>()
+            if (v2 && s.kuechen.isNotEmpty()) {
+                either += "p.id IN (SELECT place FROM tag WHERE key = 'cuisine' AND value IN (${s.kuechen.joinToString(",") { "?" }}))"
+                args += s.kuechen
+            }
+            for (w in s.namensworte) { either += "lower(p.name) LIKE ?"; args += "%${w.lowercase()}%" }
+            if (s.kuechen.isNotEmpty() || s.namensworte.isNotEmpty()) {
+                if (either.isEmpty()) return emptyList()
+                sql += " AND (${either.joinToString(" OR ")})"
+            }
+            if (v2) for (m in s.merkmale) { sql += " AND p.id IN (SELECT place FROM tag WHERE key = 'feature' AND value = ?)"; args += m }
+            for (w in s.suchworte) { sql += " AND lower(p.name) LIKE ?"; args += "%${w.lowercase()}%" }
+            out += runCatching { query(db, "$sql LIMIT ${limit * 4}", args.toTypedArray()).use { read(it, lat, lon) } }
+                .onFailure { if (it is android.os.OperationCanceledException) throw it }.getOrDefault(emptyList())
+        }
+        val spots = cats.filter { it in Overviews.SPOTS }
+        if (v2 && spots.isNotEmpty() && s.kuechen.isEmpty() && s.suchworte.isEmpty()) {
+            val spotWhere = where.replace("p.", "")
+            runCatching {
+                query(db, "SELECT id, category, lat, lon FROM spot WHERE category IN (${spots.joinToString(",") { "?" }}) AND $spotWhere LIMIT ${limit * 4}", spots.toTypedArray()).use { c ->
+                    while (c.moveToNext()) {
+                        val cat = c.getString(1)
+                        val pLat = c.getDouble(2)
+                        val pLon = c.getDouble(3)
+                        out += Place(-10_000_000L - c.getLong(0), "poi", Labels.of(cat), cat, null, null, null, null, pLat, pLon, metres(lat, lon, pLat, pLon))
+                    }
+                }
+            }.onFailure { if (it is android.os.OperationCanceledException) throw it }
+        }
+        return out.filter { it.distance <= radius }.sortedBy { it.distance }.take(limit)
+    }
+
+    /**
+     * The search with its typos mended ("Pizzaria" → "pizzeria"), from the
+     * package's word list and the app's own words. Null when every word is
+     * known or nothing close is found. Older packages: the app's words only.
+     */
+    fun correct(context: Context, query: String, lat: Double, lon: Double): String? {
+        val db = dbAt(context, lat, lon)
+        val hasWords = db != null && schema(db) >= 2
+        val known = Words.known
+        var changed = false
+        val out = query.trim().split(Regex("\\s+")).map { w ->
+            val f = Words.fold(w).trim('.', ',', '!', '?')
+            if (f.length < 4 || f.any { it.isDigit() } || f in known || known.any { it.startsWith(f) }) return@map w
+            if (hasWords && runCatching {
+                    db!!.rawQuery("SELECT 1 FROM word WHERE w >= ? AND w < ? LIMIT 1", arrayOf(f, f + "\uFFFF")).use { it.moveToFirst() }
+                }.getOrDefault(true)
+            ) return@map w
+            val candidates = ArrayList<Pair<String, Int>>()
+            known.forEach { candidates += it to 1_000_000 }
+            if (hasWords) runCatching {
+                val p = f.take(2)
+                db!!.rawQuery(
+                    "SELECT w, n FROM word WHERE w >= ? AND w < ? AND length(w) BETWEEN ? AND ? LIMIT 30000",
+                    arrayOf(p, p + "\uFFFF", (f.length - 2).toString(), (f.length + 2).toString()),
+                ).use { c -> while (c.moveToNext()) candidates += c.getString(0) to c.getInt(1) }
+            }
+            val best = Words.closest(f, candidates) ?: return@map w
+            changed = true
+            best
+        }
+        return if (changed) out.joinToString(" ") else null
     }
 
     fun metres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
