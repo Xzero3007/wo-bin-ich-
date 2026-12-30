@@ -660,6 +660,13 @@ private fun App(
     var field by remember { mutableStateOf(TextFieldValue("")) }
     val query = field.text
     var category by remember { mutableStateOf<Category?>(null) }
+    var overviewOpen by remember { mutableStateOf(false) }
+    // What the search understood ("Restaurant, italienisch"); the search for which
+    // "Als Text suchen" was tapped; a search with its typos mended.
+    var understood by remember { mutableStateOf<OrtSuche?>(null) }
+    var textOnlyFor by remember { mutableStateOf<String?>(null) }
+    var corrected by remember { mutableStateOf<String?>(null) }
+    var oldPackage by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
     var searched by remember { mutableStateOf(false) }
@@ -761,7 +768,7 @@ private fun App(
     LaunchedEffect(city) { if (areaPick?.type == Area.DISTRICT && areaPick?.town?.name != city.name) areaPick = null }
 
     // Searches run on the phone's search package, a moment after typing stops.
-    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
+    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, textOnlyFor, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
         if (keepResults[0]) { keepResults[0] = false; return@LaunchedEffect }
         val cat = category
         if (query.isBlank() && cat == null) {
@@ -771,15 +778,46 @@ private fun App(
         }
         if (cat == null) delay(250)
         val (lat, lon) = center()
+        var wish: OrtSuche? = null
+        var mended: String? = null
+        var old = false
         val found = withContext(Dispatchers.IO) {
             runCatching {
+                fun plain(q: String) =
+                    if (kind == Kind.ALL && areaPick == null) Search.find(context, q, city.lat, city.lon, radius = 15_000.0, townName = city.name)
+                    else Search.findMasked(context, kind, q, number, resolve(areaPick, city))
+                // "italienisch essen", "pizza in Köln", "vegan": kinds of places,
+                // around the map's middle (or the named town, or the picked district).
+                fun byKind(q: String): List<Place>? {
+                    if (kind != Kind.ALL && kind != Kind.PLACE) return null
+                    val w = Words.parse(q) { Search.townNamed(context, it) != null } ?: return null
+                    val (wLat, wLon) = w.ort.takeIf { it.isNotBlank() }?.let { Search.townNamed(context, it) }?.let { it.lat to it.lon }
+                        ?: areaPick?.let { resolve(it, city) }?.let { it.lat to it.lon }
+                        ?: (if (Search.metres(lat, lon, city.lat, city.lon) > 20_000) city.lat to city.lon else lat to lon)
+                    wish = w
+                    old = !Search.hasExtras(context, wLat, wLon)
+                    return Search.kinds(context, w, wLat, wLon, from = "map")
+                }
                 when {
                     cat != null -> Search.nearby(context, cat.ids, lat, lon)
-                    kind == Kind.ALL && areaPick == null -> Search.find(context, query, city.lat, city.lon, radius = 15_000.0, townName = city.name)
-                    else -> Search.findMasked(context, kind, query, number, resolve(areaPick, city))
+                    else -> {
+                        val kinds = if (textOnlyFor == query) null else byKind(query)
+                        var list = (kinds ?: emptyList()) + plain(query).filter { p -> kinds?.none { it.id == p.id } ?: true }
+                        if (list.isEmpty()) {
+                            Search.correct(context, query, lat, lon)?.let { c ->
+                                mended = c
+                                val k2 = if (textOnlyFor == query) null else byKind(c)
+                                list = (k2 ?: emptyList()) + plain(c).filter { p -> k2?.none { it.id == p.id } ?: true }
+                            }
+                        }
+                        list
+                    }
                 }
             }.getOrDefault(emptyList())
         }
+        understood = wish
+        corrected = mended
+        oldPackage = old
         results = found
         searched = true
         selected = null
@@ -1092,6 +1130,21 @@ private fun App(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+                if (query.isBlank() && !whereOpen) {
+                    Card(Modifier.fillMaxWidth().clickable { focus.clearFocus(); overviewOpen = true }) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Übersichten", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Notfall, Unterwegs, Ämter, Alltag, Essen, Einkaufen, Freizeit, Übernachten",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text("›", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                }
             } else if (selected == null) {
                 AssistChip(
                     onClick = { pickCity = true },
@@ -1144,6 +1197,13 @@ private fun App(
             // Searching: nearby lists by kind.
             if (selected == null && !whereOpen && (kind == Kind.ALL || kind == Kind.PLACE) && (searchFocused || query.isNotBlank() || category != null)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = { focus.clearFocus(); overviewOpen = true },
+                            label = { Text("☰ Übersichten") },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
+                        )
+                    }
                     items(Search.CATEGORIES) { c ->
                         FilterChip(
                             selected = category == c,
@@ -1168,6 +1228,8 @@ private fun App(
                         searched && results.isEmpty() -> Text(
                             when {
                                 category != null -> "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)."
+                                understood != null -> "Nichts zu „${understood?.text()}“ im Umkreis von 30 km gefunden." +
+                                    if (oldPackage) " Das Suchpaket auf dem Handy ist älter und kennt noch keine Küchen: lade es unter Pakete neu, wenn es auf dem Server neu gebaut ist." else ""
                                 kind == Kind.ALL && areaPick == null -> "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“."
                                 else -> "Nichts gefunden (${kind.label}, ${areaPick?.label ?: city.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt."
                             },
@@ -1179,6 +1241,35 @@ private fun App(
                                 item {
                                     Text(
                                         "${results.size} in der Nähe der Kartenmitte",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp),
+                                    )
+                                }
+                            }
+                            understood?.let { u ->
+                                item {
+                                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "Verstanden: ${u.text()}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = { textOnlyFor = query }) { Text("Als Text suchen") }
+                                    }
+                                    if (oldPackage) {
+                                        Text(
+                                            "Älteres Suchpaket: Küchen nur über den Namen (Pizzeria, Trattoria). Unter Pakete neu laden, wenn es auf dem Server neu gebaut ist.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            corrected?.let { c ->
+                                item {
+                                    Text(
+                                        "Ähnlich geschrieben: „$c“",
                                         style = MaterialTheme.typography.labelMedium,
                                         modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp),
                                     )
@@ -1211,6 +1302,21 @@ private fun App(
                     }
                 }
             }
+        }
+
+        if (overviewOpen) {
+            val from = remember { center() }
+            OverviewScreen(
+                centre = from,
+                town = city,
+                onClose = { overviewOpen = false },
+                onPick = { p, list ->
+                    overviewOpen = false
+                    focus.clearFocus()
+                    selected = p
+                    onPlaces(list, p, false)
+                },
+            )
         }
 
         if (routeTo != null) {
@@ -1516,7 +1622,7 @@ private fun App(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CityPicker(current: City, onPick: (City) -> Unit) {
+internal fun CityPicker(current: City, onPick: (City) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var filter by remember { mutableStateOf("") }
     var list by remember { mutableStateOf<List<City>>(emptyList()) }
@@ -1557,9 +1663,10 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
     ) {
         Column(Modifier.weight(1f)) {
             Text(p.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (p.subtitle.isNotBlank()) {
+            val sub = listOf(p.subtitle, if (p.also.isEmpty()) "" else "auch " + p.also.joinToString(", ") { "„$it“" }).filter { it.isNotBlank() }.joinToString(" · ")
+            if (sub.isNotBlank()) {
                 Text(
-                    p.subtitle,
+                    sub,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

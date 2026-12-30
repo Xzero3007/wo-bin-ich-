@@ -28,19 +28,19 @@ jobs:
       - name: Build the APK
         run: ./gradlew --no-daemon assembleRelease
       - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk "wo-bin-ich-0.1.${GITHUB_RUN_NUMBER}.apk"
+        run: cp app/build/outputs/apk/release/app-release-unsigned.apk "wo-bin-ich-0.1.${GITHUB_RUN_NUMBER}-unsigned.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: wo-bin-ich-apk
           path: wo-bin-ich-*.apk
-      - name: Publish a release (main only)
+      # The key is not on GitHub: the owner's PC takes this file, signs it and
+      # publishes the installable release v0.1.N (README, "Signing").
+      - name: Leave the unsigned APK for signing (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v0.1.${{ github.run_number }}
-          name: Wo bin ich? 0.1.${{ github.run_number }}
-          make_latest: true
-          body: |
-            Test build of the app. Install the APK on the phone (allow installing from this source once).
-            Built from ${{ github.sha }}.
-          files: wo-bin-ich-*.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "unsigniert-v0.1.${GITHUB_RUN_NUMBER}" wo-bin-ich-*-unsigned.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Unsigned build 0.1.${GITHUB_RUN_NUMBER}" \
+            --notes "Waits for signing and cannot be installed. Use the newest release without \"unsigned\"."
