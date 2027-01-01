@@ -737,6 +737,11 @@ private fun App(
     var stop by remember { mutableStateOf<Stop?>(null) }
     var departures by remember { mutableStateOf<List<Departure>?>(null) }
     var depError by remember { mutableStateOf<String?>(null) }
+    var depHub by remember { mutableStateOf(false) }
+    // The emergency switch, looked at again each time the settings close.
+    var notfallAn by remember { mutableStateOf(false) }
+    LaunchedEffect(showPackages) { notfallAn = Netz.selbst(context) }
+    var routeHub by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var mapOff by remember { mutableStateOf(Prefs.mapOff(context)) }
     var searchFocused by remember { mutableStateOf(false) }
@@ -988,9 +993,10 @@ private fun App(
         val st = stop ?: return@LaunchedEffect
         departures = null
         depError = null
+        depHub = false
         withContext(Dispatchers.IO) { runCatching { Transit.departures(context, Pt(st.lat, st.lon)) } }
             .onSuccess { departures = it }
-            .onFailure { depError = it.message }
+            .onFailure { depError = it.message; depHub = HubKarte.zumHub((it as? RouteError)?.grund ?: "") }
     }
 
     fun setOff(off: Set<String>) {
@@ -1013,6 +1019,7 @@ private fun App(
         }
         routeBusy = true
         routeError = null
+        routeHub = false
         if (mode == Mode.TRANSIT) {
             route = null
             val found = withContext(Dispatchers.IO) { runCatching { Transit.plan(context, from, dest, transitAt?.atZone(java.time.ZoneId.systemDefault())?.toInstant(), arriveBy && transitAt != null) } }
@@ -1021,7 +1028,7 @@ private fun App(
                 trip = if (list.isNotEmpty()) 0 else null
                 if (list.isEmpty()) routeError = "Keine Verbindung gefunden."
                 list.firstOrNull()?.let { onRoute(it.legs.map { l -> l.shape to l.walk }, true) } ?: onRoute(emptyList(), false)
-            }.onFailure { routeError = it.message; trips = emptyList(); onRoute(emptyList(), false) }
+            }.onFailure { routeError = it.message; routeHub = HubKarte.zumHub((it as? RouteError)?.grund ?: ""); trips = emptyList(); onRoute(emptyList(), false) }
         } else {
             trips = emptyList(); trip = null
             val found = withContext(Dispatchers.IO) { runCatching { Router.route(context, from, dest, mode) } }
@@ -1094,6 +1101,7 @@ private fun App(
                 .safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (notfallAn) NotfallHinweis(onAus = { Netz.setSelbst(context, false); notfallAn = false })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 4.dp, modifier = Modifier.weight(1f)) {
                 TextField(
@@ -1624,6 +1632,7 @@ private fun App(
                     trip = trip,
                     busy = routeBusy || (routeFrom == null && locating),
                     error = routeError,
+                    hubKnopf = routeHub,
                     navigating = navigating,
                     nav = nav,
                     voiceOn = voiceOn,
@@ -1640,6 +1649,7 @@ private fun App(
                     stop = stop!!,
                     departures = departures,
                     error = depError,
+                    hubKnopf = depHub,
                     onRoute = { st -> startRoute(Place(-2, "stop", st.name, null, null, null, null, null, st.lat, st.lon, 0.0)) },
                     onFrom = { st -> pendingFrom = st.name to Pt(st.lat, st.lon); stop = null; picking = "to" },
                     onSave = { st -> namingNew = true; naming = SavedPlace(st.name, st.lat, st.lon) },
@@ -1846,7 +1856,8 @@ private fun PackagesScreen(
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var server by remember { mutableStateOf(Prefs.server(context)) }
 
-    LaunchedEffect(Unit) { if (server.isNotBlank()) Packages.refresh(context) }
+    var selbst by remember { mutableStateOf(Netz.selbst(context)) }
+    LaunchedEffect(Unit) { if (Packages.keinZiel(context) == null) Packages.refresh(context) }
 
     Surface(Modifier.fillMaxSize()) {
         Column(
@@ -1864,24 +1875,29 @@ private fun PackagesScreen(
                 OutlinedButton(onClick = onKuechen) { Text("Küchen") }
             }
             Text("Pakete", style = MaterialTheme.typography.titleLarge)
-            Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen. Das Laden läuft im Hintergrund weiter, auch wenn du die App schließt, und macht nach einem Abbruch dort weiter, wo es war.")
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                label = { Text("Server, z. B. http://192.168.1.10:8088") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(enabled = !state.busy, onClick = {
-                Prefs.setServer(context, server)
-                server = Prefs.server(context)
-                Packages.refresh(context)
-            }) { Text("Verbinden") }
+            Text("Karte, Routing und Suche holt der Hub von deinem Server zu Hause, nur im WLAN. Wo bin ich selbst geht nicht ins Internet. Das Laden läuft im Hintergrund weiter, auch wenn du die App schließt, und macht nach einem Abbruch dort weiter, wo es war.")
+            if (!selbst) Button(enabled = !state.busy, onClick = { Packages.refresh(context) }) { Text("Pakete abfragen") }
+            if (selbst) NotfallHinweis(onAus = { Netz.setSelbst(context, false); selbst = false; Packages.refresh(context) })
+            if (selbst) {
+                OutlinedTextField(
+                    value = server,
+                    onValueChange = { server = it },
+                    label = { Text("Notfall: Server, z. B. http://192.168.1.10:8088") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(enabled = !state.busy, onClick = {
+                    Prefs.setServer(context, server)
+                    server = Prefs.server(context)
+                    Packages.refresh(context)
+                }) { Text("Selbst verbinden") }
+            }
 
             if (!Packages.onHomeNetwork(context)) {
                 Text("Gerade nicht im WLAN: Downloads sind gesperrt.", color = MaterialTheme.colorScheme.error)
             }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (state.hub && !selbst) ImHubEinschalten()
             if (state.status.isNotEmpty()) Text(state.status)
             state.progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
 
@@ -1981,13 +1997,33 @@ private fun PackagesScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Pakete nachts aktualisieren")
-                    Text("Gegen 3 Uhr, nur im WLAN und am Ladekabel", style = MaterialTheme.typography.bodySmall)
+                    Text("Gegen 3 Uhr, nur im WLAN und am Ladekabel, und nur wenn es im Hub erlaubt ist", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = nightly, onCheckedChange = {
                     nightly = it
                     Prefs.setNightly(context, it)
                     DownloadWorker.schedule(context)
                 })
+            }
+            // The emergency way out: off unless switched on here, for at most a day.
+            Text("Notfall", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Notfall: selbst ins Internet")
+                    Text(
+                        "Nur wenn der Hub gar nicht geht. Dann holt Wo bin ich Pakete von deinem Server und Bus und Bahn von Transitous selbst, " +
+                            "höchstens 24 Stunden lang, danach ist es von selbst wieder aus.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = selbst, onCheckedChange = {
+                    Netz.setSelbst(context, it)
+                    selbst = Netz.selbst(context)
+                })
+            }
+            if (selbst) {
+                Text(Netz.GRAPHENE_HINWEIS, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { Netz.appInfoOeffnen(context) }) { Text("App-Info öffnen") }
             }
             var voice by remember { mutableStateOf(Prefs.voice(context)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2104,6 +2140,7 @@ private fun RouteCard(
     trip: Int?,
     busy: Boolean,
     error: String?,
+    hubKnopf: Boolean,
     navigating: Boolean,
     nav: NavState?,
     voiceOn: Boolean,
@@ -2143,6 +2180,7 @@ private fun RouteCard(
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (hubKnopf) ImHubEinschalten()
             // The summary and the buttons are always there.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val shown = trips.getOrNull(trip ?: 0)
@@ -2695,12 +2733,39 @@ private fun openInBrowser(context: android.content.Context, words: List<String>)
         .onFailure { Toast.makeText(context, "Kein Browser gefunden.", Toast.LENGTH_SHORT).show() }
 }
 
+/** Red while the emergency switch lets the app go online by itself, with the way to switch it off. */
+@Composable
+private fun NotfallHinweis(onAus: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bis = remember { Netz.bis(context) }
+    val uhr = remember(bis) { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(bis)) }
+    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Wo bin ich darf gerade selbst ins Internet (bis $uhr).",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onAus) { Text("Ausschalten") }
+        }
+    }
+}
+
+/** Opens the hub's switches for maps and bus and train (when the hub said they are off). */
+@Composable
+private fun ImHubEinschalten() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    TextButton(onClick = { HubKarte.einstellungenOeffnen(context) }) { Text("Im Hub einschalten") }
+}
+
 /** A tapped stop: its name, lines, route buttons and the next departures (online). */
 @Composable
 private fun StopCard(
     stop: Stop,
     departures: List<Departure>?,
     error: String?,
+    hubKnopf: Boolean,
     onRoute: (Stop) -> Unit,
     onFrom: (Stop) -> Unit,
     onSave: (Stop) -> Unit,
@@ -2728,7 +2793,10 @@ private fun StopCard(
                 Text("online · Transitous", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             when {
-                error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                error != null -> Column {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (hubKnopf) ImHubEinschalten()
+                }
                 departures == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 departures.isEmpty() -> Text("Keine Abfahrten in nächster Zeit.", style = MaterialTheme.typography.bodySmall)
                 else -> LazyColumn(Modifier.heightIn(max = 240.dp)) {

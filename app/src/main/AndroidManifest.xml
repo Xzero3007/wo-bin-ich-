@@ -11,14 +11,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Only the local AI app may be seen (search in plain words); it is
-         bound by package and checked by its certificate (KiSuche.kt). -->
+    <!-- Only the local AI app (search in plain words) and the hub (maps, bus
+         and train) may be seen; both are bound by package and checked by
+         their certificate (KiSuche.kt, HubKarte.kt). -->
     <queries>
         <package android:name="${kiPaket}" />
+        <package android:name="${hubPaket}" />
     </queries>
 
-    <!-- usesCleartextTraffic: the packages come from the home server over
-         plain http on the home network (http://<server>:8088). -->
+    <!-- INTERNET stays only for the emergency switch (Netz.kt), off by default:
+         normally everything comes through the hub. usesCleartextTraffic: in
+         that emergency the packages come from the home server over plain http. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -50,6 +51,8 @@ data class PackagesState(
     /** 0..1 while a download runs, else null. */
     val progress: Float? = null,
     val error: String? = null,
+    /** The error came from a switch in the hub: offer to open it. */
+    val hub: Boolean = false,
     /** Raised each time a region's files changed on disk, so the map reloads. */
     val revision: Int = 0,
 )
@@ -85,21 +88,29 @@ object Packages {
 
     /** Reads the server's manifest and compares it with what is on the phone. */
     fun refresh(context: Context) {
-        val server = Prefs.server(context)
-        if (server.isBlank()) {
-            _state.update { it.copy(error = "Bitte zuerst die Adresse deines Servers eintragen.") }
-            return
-        }
+        keinZiel(context)?.let { e -> _state.update { it.copy(error = e) }; return }
         if (job?.isActive == true) return
         job = scope.launch {
-            _state.update { it.copy(busy = true, status = "Frage den Server …", error = null) }
+            _state.update { it.copy(busy = true, status = if (Netz.selbst(context)) "Frage den Server …" else "Frage den Hub …", error = null, hub = false) }
             try {
-                val regions = readManifest(context, server)
+                val regions = readManifest(context)
                 _state.update { it.copy(regions = regions, busy = false, status = "") }
+            } catch (e: HubKarte.HubFehler) {
+                _state.update { it.copy(busy = false, status = "", error = e.message, hub = HubKarte.zumHub(e.grund)) }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, status = "", error = "Server nicht erreicht: ${e.message ?: e}") }
             }
         }
+    }
+
+    /**
+     * Why packages cannot be asked for now, or null: normally through the
+     * hub; only with the emergency switch on from the server's address.
+     */
+    fun keinZiel(context: Context): String? = when {
+        Netz.selbst(context) -> if (Prefs.server(context).isBlank()) "Für den Notfall bitte die Adresse deines Servers eintragen." else null
+        !HubKarte.verfuegbar(context) -> "Karten kommen über den Hub, und der ist nicht installiert."
+        else -> null
     }
 
     /**
@@ -108,10 +119,7 @@ object Packages {
      * and continues a broken download where it stopped.
      */
     fun download(context: Context, regionId: String) {
-        if (Prefs.server(context).isBlank()) {
-            _state.update { it.copy(error = "Bitte zuerst die Adresse deines Servers eintragen.") }
-            return
-        }
+        keinZiel(context)?.let { e -> _state.update { it.copy(error = e) }; return }
         DownloadWorker.start(context, regionId)
         _state.update {
             it.copy(
@@ -122,23 +130,22 @@ object Packages {
     }
 
     /** Called by the worker while it runs, so an open settings screen shows it. */
-    internal fun report(status: String? = null, progress: Float? = null, error: String? = null, busy: Boolean = true) =
-        _state.update { it.copy(busy = busy, status = status ?: it.status, progress = if (busy) progress ?: it.progress else null, error = error) }
+    internal fun report(status: String? = null, progress: Float? = null, error: String? = null, busy: Boolean = true, hub: Boolean = false) =
+        _state.update { it.copy(busy = busy, status = status ?: it.status, progress = if (busy) progress ?: it.progress else null, error = error, hub = hub) }
 
     /** After the worker loaded a region: reread the manifest, tell the map. */
-    internal fun loaded(context: Context, regionId: String?) {
+    internal fun loaded(context: Context, regionId: String?, nachts: Boolean = false) {
         if (regionId != null && !Prefs.hasRegion(context)) Prefs.setRegion(context, regionId)
-        val regions = runCatching { readManifest(context, Prefs.server(context)) }.getOrNull()
+        val regions = runCatching { readManifest(context, nachts) }.getOrNull()
         _state.update {
             it.copy(regions = regions ?: it.regions, busy = false, progress = null, status = "Fertig.", error = null, revision = it.revision + 1)
         }
     }
 
     /** The regions on the phone whose files differ from the server's (for the nightly update). */
-    internal fun outdated(context: Context): List<String> {
-        val server = Prefs.server(context)
-        if (server.isBlank()) return emptyList()
-        return readManifest(context, server).filter { r -> onPhone(context, r.id) && !r.complete }.map { it.id }
+    internal fun outdated(context: Context, nachts: Boolean = true): List<String> {
+        if (keinZiel(context) != null) return emptyList()
+        return readManifest(context, nachts).filter { r -> onPhone(context, r.id) && !r.complete }.map { it.id }
     }
 
     /**
@@ -146,9 +153,8 @@ object Packages {
      * file's ".part" is kept when the download breaks and continued with an
      * HTTP range next time, as long as the server still has the same file.
      */
-    internal fun fetch(context: Context, regionId: String, stopped: () -> Boolean = { false }, progress: (String, Float) -> Unit) {
-        val server = Prefs.server(context)
-        val region = readManifest(context, server).first { it.id == regionId }
+    internal fun fetch(context: Context, regionId: String, nachts: Boolean = false, stopped: () -> Boolean = { false }, progress: (String, Float) -> Unit) {
+        val region = readManifest(context, nachts).first { it.id == regionId }
         val missing = region.files.filter { it.name !in region.upToDate }
         val total = missing.sumOf { it.size }.coerceAtLeast(1)
         var done = 0L
@@ -174,13 +180,7 @@ object Packages {
                 }
             }
             if (have < file.size) {
-                val conn = URL("${server.trimEnd('/')}/$regionId/${file.name}").openConnection() as HttpURLConnection
-                try {
-                    conn.connectTimeout = 15_000
-                    conn.readTimeout = 30_000
-                    conn.instanceFollowRedirects = false
-                    if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
-                    val code = conn.responseCode
+                oeffnen(context, nachts, regionId, file.name, have, stopped) { code, input ->
                     if (code == 200 && have > 0) {
                         // The server sent the whole file: start again.
                         have = 0
@@ -189,26 +189,23 @@ object Packages {
                     } else if (code != 200 && code != 206) {
                         error("HTTP $code für ${file.name}")
                     }
-                    conn.inputStream.use { input ->
-                        java.io.FileOutputStream(part, have > 0).use { output ->
-                            val buffer = ByteArray(1 shl 16)
-                            var shown = 0L
-                            while (true) {
-                                if (stopped()) throw java.io.IOException("angehalten")
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                output.write(buffer, 0, n)
-                                digest.update(buffer, 0, n)
-                                have += n
-                                if (have - shown > 4_000_000) {
-                                    shown = have
-                                    progress(what, (done + have).toFloat() / total)
-                                }
+                    java.io.FileOutputStream(part, have > 0).use { output ->
+                        val buffer = ByteArray(1 shl 16)
+                        var shown = 0L
+                        while (true) {
+                            if (stopped()) throw java.io.IOException("angehalten")
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                            have += n
+                            if (have > file.size) throw java.io.IOException("${label(file.name)}: mehr Daten als angekündigt")
+                            if (have - shown > 4_000_000) {
+                                shown = have
+                                progress(what, (done + have).toFloat() / total)
                             }
                         }
                     }
-                } finally {
-                    conn.disconnect()
                 }
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
@@ -242,10 +239,44 @@ object Packages {
     /** Tells the map that the shown region changed. */
     fun changed() = _state.update { it.copy(revision = it.revision + 1) }
 
-    internal fun readManifest(context: Context, server: String): List<Region> {
-        val text = open(URL("${server.trimEnd('/')}/manifest.json")).use { conn ->
+    /**
+     * One file from byte [ab] on: [lesen] gets the HTTP code and the stream.
+     * Through the hub; only with the emergency switch on from the server itself.
+     */
+    private fun oeffnen(context: Context, nachts: Boolean, regionId: String, name: String, ab: Long, stopped: () -> Boolean, lesen: (Int, InputStream) -> Unit) {
+        if (!Netz.selbst(context)) {
+            // The hub says where the bytes start: 0 means the whole file (as HTTP 200).
+            var code = 0
+            HubKarte.datei(context, nachts, regionId, name, ab, stopped, { von, _ -> code = if (von == 0L) 200 else if (von == ab) 206 else 0 }) { input -> lesen(code, input) }
+            return
+        }
+        Netz.pruefen(context)
+        val conn = URL("${Prefs.server(context).trimEnd('/')}/$regionId/$name").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.instanceFollowRedirects = false
+            if (ab > 0) conn.setRequestProperty("Range", "bytes=$ab-")
+            val code = conn.responseCode
+            if (code != 200 && code != 206) error("HTTP $code für $name")
+            conn.inputStream.use { lesen(code, it) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** The server's manifest.json: through the hub, or with the emergency switch from the server. */
+    private fun manifestText(context: Context, nachts: Boolean): String {
+        if (!Netz.selbst(context)) return HubKarte.pakete(context, nachts)
+        Netz.pruefen(context)
+        return open(context, URL("${Prefs.server(context).trimEnd('/')}/manifest.json")).use { conn ->
             conn.inputStream.bufferedReader().readText()
         }
+    }
+
+    internal fun readManifest(context: Context, nachts: Boolean = false): List<Region> = parseManifest(context, manifestText(context, nachts))
+
+    internal fun parseManifest(context: Context, text: String): List<Region> {
         val regions = JSONObject(text).getJSONObject("regions")
         return regions.keys().asSequence().map { id ->
             val r = regions.getJSONObject(id)
@@ -268,7 +299,8 @@ object Packages {
         }.sortedBy { it.name }.toList()
     }
 
-    private fun open(url: URL): AutoCloseableConnection {
+    private fun open(context: Context, url: URL): AutoCloseableConnection {
+        Netz.pruefen(context)
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 20000

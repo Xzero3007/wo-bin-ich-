@@ -139,4 +139,5 @@ object Router {
     }
 }
 
-class RouteError(message: String) : Exception(message)
+/** A route that cannot be had; [grund] is the hub's reason when it came from there ("ausgeschaltet" offers its switch). */
+class RouteError(message: String, val grund: String = "") : Exception(message)

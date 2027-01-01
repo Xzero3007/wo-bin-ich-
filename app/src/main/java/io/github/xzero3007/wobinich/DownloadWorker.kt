@@ -34,7 +34,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val one = inputData.getString(REGION)
-        val regions = if (one != null) listOf(one) else runCatching { Packages.outdated(ctx) }.getOrElse { return Result.retry() }
+        val regions = if (one != null) listOf(one) else runCatching { Packages.outdated(ctx) }.getOrElse { e ->
+            // A switch that is off in the hub is no reason to try again and again.
+            return if (e is HubKarte.HubFehler && e.grund != "netz") Result.success() else Result.retry()
+        }
         if (regions.isEmpty()) return Result.success()
         // Android may refuse a foreground service started from the background
         // (the nightly run, a retry): then it runs in shorter turns and
@@ -43,7 +46,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         var last = 0L
         return try {
             for (r in regions) {
-                Packages.fetch(ctx, r, stopped = { isStopped }) { what, part ->
+                Packages.fetch(ctx, r, nachts = one == null, stopped = { isStopped }) { what, part ->
                     Packages.report(status = "Lade $what …", progress = part)
                     val now = System.currentTimeMillis()
                     if (now - last > 1500) {
@@ -51,15 +54,17 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         runCatching { notify(ctx, info(what, part)) }
                     }
                 }
-                Packages.loaded(ctx, r)
+                Packages.loaded(ctx, r, nachts = one == null)
             }
             Result.success()
         } catch (e: Exception) {
-            if (runAttemptCount < 20 && (e is java.io.IOException || e.message?.contains("neu geladen") == true)) {
+            // Only a broken connection is worth another try, not a switch that is off in the hub.
+            val nochmal = e !is HubKarte.HubFehler || e.grund == "netz"
+            if (nochmal && runAttemptCount < 20 && (e is java.io.IOException || e.message?.contains("neu geladen") == true)) {
                 Packages.report(status = "Unterbrochen, geht gleich weiter …")
                 Result.retry()
             } else {
-                Packages.report(error = e.message ?: e.toString(), busy = false)
+                Packages.report(error = e.message ?: e.toString(), busy = false, hub = e is HubKarte.HubFehler && HubKarte.zumHub(e.grund))
                 Result.failure()
             }
         }
