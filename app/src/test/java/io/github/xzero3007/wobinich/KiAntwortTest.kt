@@ -20,11 +20,12 @@ class KiAntwortTest {
     fun keepsOnlyOurValues() {
         val s = check(mapOf("kategorien" to listOf("restaurant", "casino"), "kuechen" to listOf("italian", "martian"), "merkmale" to listOf("aussen", "laut")))!!
         assertEquals(listOf("restaurant"), s.kategorien)
-        assertEquals(listOf("italian"), s.kuechen)
+        assertEquals("italian", s.kueche)
+        assertTrue("martian" !in s.kuechen)
         assertEquals(listOf("aussen"), s.merkmale)
         assertTrue("pizzeria" in s.namensworte)
         assertTrue(s.vonKi)
-        assertEquals("Verstanden: " + "Restaurant, italienisch, draußen sitzen", "Verstanden: " + s.text())
+        assertEquals("Restaurant, Küche: Italien, draußen sitzen", s.text())
     }
 
     @Test

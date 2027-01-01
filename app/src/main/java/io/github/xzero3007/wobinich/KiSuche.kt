@@ -34,10 +34,12 @@ object KiSuche {
     private const val FAEHIGKEIT = "ort_suche"
 
     sealed class Ergebnis {
-        data class Verstanden(val suche: OrtSuche) : Ergebnis()
+        /** [modell]: the AI app's model name, empty when it gave none. */
+        data class Verstanden(val suche: OrtSuche, val modell: String) : Ergebnis()
         /** The AI app asks the owner first: open this. */
         data class Freigabe(val intent: PendingIntent) : Ergebnis()
-        data class Fehler(val text: String) : Ergebnis()
+        /** [kiOeffnen]: the owner has to do something in the AI app (choose a model). */
+        data class Fehler(val text: String, val kiOeffnen: Boolean = false) : Ergebnis()
     }
 
     /** True when the AI app is on the phone and its certificate is the expected one. */
@@ -62,6 +64,11 @@ object KiSuche {
                 .toBundle()
         } else null
         runCatching { intent.send(context, 0, null, null, null, null, options) }
+    }
+
+    /** Opens the AI app itself (to choose a model there). */
+    fun kiAppOeffnen(context: Context) {
+        runCatching { context.packageManager.getLaunchIntentForPackage(BuildConfig.KI_PAKET)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     }
 
     /** Asks the AI app what [text] looks for. Takes some seconds (the model loads). */
@@ -107,6 +114,9 @@ object KiSuche {
             val pi = dienst.freigabeAnfragen(arrayOf(FAEHIGKEIT)) ?: return Ergebnis.Fehler("Die KI-App fragt nicht nach der Freigabe.")
             return Ergebnis.Freigabe(pi)
         }
+        val waehlen = status.getStringArray("modellWaehlen")?.toList() ?: status.getStringArrayList("modellWaehlen") ?: emptyList()
+        if (FAEHIGKEIT in waehlen) return Ergebnis.Fehler("Wähle in der KI-App zuerst ein Modell für die Suche.", kiOeffnen = true)
+        val modell = status.getString("modell") ?: ""
         if (FAEHIGKEIT !in faehig) {
             val fehlt = status.getStringArray("fehlendeModelle")?.isNotEmpty() == true || status.getStringArrayList("fehlendeModelle")?.isNotEmpty() == true
             return Ergebnis.Fehler(if (fehlt) "In der KI-App fehlt das Modell." else "Die KI-App kann diese Suche nicht.")
@@ -125,11 +135,14 @@ object KiSuche {
         }
         val id = UUID.randomUUID().toString()
         val antwort = CompletableDeferred<Pair<Bundle?, Int>>()
+        var grund = ""
         val rueck = object : IKiAntwort.Stub() {
             override fun onFortschritt(anfrageId: String?, prozent: Int, phase: String?) {}
             override fun onTeil(anfrageId: String?, neuerText: String?) {}
             override fun onFertig(anfrageId: String?, ergebnis: Bundle?) { if (anfrageId == id) antwort.complete(ergebnis to 0) }
-            override fun onFehler(anfrageId: String?, code: Int, meldung: String?) { if (anfrageId == id) antwort.complete(null to code) }
+            override fun onFehler(anfrageId: String?, code: Int, meldung: String?) {
+                if (anfrageId == id) { grund = meldung ?: ""; antwort.complete(null to code) }
+            }
             override fun onPause(anfrageId: String?, grund: String?, wiederInSekunden: Int) { if (anfrageId == id) antwort.complete(null to 4) }
         }
         dienst.text(id, auftrag, rueck)
@@ -138,10 +151,11 @@ object KiSuche {
             return Ergebnis.Fehler("Die KI braucht zu lange.")
         }
         if (ergebnis == null) {
+            if (code == 2 && grund.contains("modell_waehlen")) return Ergebnis.Fehler("Wähle in der KI-App zuerst ein Modell für die Suche.", kiOeffnen = true)
             return Ergebnis.Fehler(
                 when (code) {
                     1 -> "In der KI-App ist die Suche nicht freigegeben."
-                    2 -> "In der KI-App fehlt das Modell."
+                    2 -> if (grund == "modell_waehlen") "Wähle in der KI-App zuerst ein Modell für die Suche." else "In der KI-App fehlt das Modell."
                     3 -> "Die KI ist gerade beschäftigt."
                     4 -> "Gerade nicht möglich, später noch mal."
                     7 -> "Die KI hat das nicht verstanden."
@@ -155,6 +169,6 @@ object KiSuche {
             kategorien = kategorien,
             kuechen = kuechen,
         ) ?: return Ergebnis.Fehler("Die KI hat das nicht verstanden.")
-        return Ergebnis.Verstanden(suche)
+        return Ergebnis.Verstanden(suche, modell)
     }
 }

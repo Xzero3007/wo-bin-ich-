@@ -24,37 +24,11 @@ android {
         manifestPlaceholders["kiPaket"] = "app.handy.ki"
     }
 
-    // The test build is signed with the throwaway test key, which is never
-    // in this repo: NURTEST_P12 (path) and NURTEST_PW. Without them it stays unsigned.
-    val nurTest = System.getenv("NURTEST_P12")
-    signingConfigs {
-        if (nurTest != null) create("nurTest") {
-            storeFile = file(nurTest)
-            storeType = "PKCS12"
-            keyAlias = "nur-test"
-            storePassword = System.getenv("NURTEST_PW")
-            keyPassword = System.getenv("NURTEST_PW")
-        }
-    }
-
     buildTypes {
         // Stays unsigned here: the key is only on the owner's PC, never in this
         // repo or on GitHub (README, "Signing").
         release {
             isMinifyEnabled = false
-        }
-        // A test build beside the real app ("Wo bin ich Test", own data): it
-        // trusts only the test build of the AI app. ./gradlew assembleProbe
-        create("probe") {
-            initWith(getByName("release"))
-            applicationIdSuffix = ".test"
-            versionNameSuffix = "-test"
-            isDebuggable = false
-            matchingFallbacks += listOf("release")
-            buildConfigField("String", "KI_PAKET", "\"app.handy.ki.test\"")
-            buildConfigField("String", "KI_SIEGEL", "\"332dcf3470ea0e96ad7ebc8ede6071ea170c0f2c2c69b28b8d8a088363c2df09\"")
-            manifestPlaceholders["kiPaket"] = "app.handy.ki.test"
-            if (nurTest != null) signingConfig = signingConfigs.getByName("nurTest")
         }
     }
 

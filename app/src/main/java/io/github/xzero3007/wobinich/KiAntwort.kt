@@ -12,10 +12,10 @@ object KiAntwort {
     private val FOOD = listOf("restaurant", "fast_food")
 
     /** The app's kinds, at most 150. */
-    fun kategorien(): List<String> = Labels.MAP.keys.toList().take(150)
+    fun kategorien(): List<String> = Labels.MAP.keys.sorted().take(150)
 
     /** Cuisines to offer: the package's most frequent, then the word list's, at most 150. */
-    fun kuechen(ausPaket: List<String>): List<String> = (ausPaket + Words.cuisineValues()).distinct().take(150)
+    fun kuechen(ausPaket: List<String>): List<String> = (ausPaket + Words.cuisineValues()).distinct().take(150).sorted()
 
     private val SAFE = Regex("[\\p{L}\\p{N} .'’-]+")
 
@@ -45,6 +45,14 @@ object KiAntwort {
         val words = (liste("suchworte") ?: emptyList()).map { clean(it, 40) }.filter { it.isNotBlank() }.take(5)
         if (cats.isEmpty() && cuisines.isEmpty() && features.isEmpty() && name.isBlank()) return null
         if (cats.isEmpty() && (cuisines.isNotEmpty() || features.isNotEmpty())) cats = if ("ice_cream" in cuisines) listOf("cafe") else FOOD
+        val kueche = cuisines.firstNotNullOfOrNull { Words.kuecheFor(it) }
+        if (kueche != null) {
+            return OrtSuche(
+                kategorien = cats, kuechen = (kueche.osm + cuisines).distinct(), merkmale = features,
+                namensworte = Words.namensworteFor(kueche), ort = ort,
+                suchworte = if (cats.isEmpty()) emptyList() else words, name = name, vonKi = true, kueche = kueche.id,
+            )
+        }
         return OrtSuche(
             kategorien = cats,
             kuechen = cuisines,
@@ -52,7 +60,7 @@ object KiAntwort {
             namensworte = Words.namesFor(cuisines),
             ort = ort,
             suchworte = if (cats.isEmpty()) emptyList() else words,
-            kuechenText = cuisines.mapNotNull { Words.cuisineLabel(it) }.distinct().ifEmpty { cuisines.take(2) },
+            kuechenText = cuisines.take(2),
             name = name,
             vonKi = true,
         )

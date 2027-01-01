@@ -50,6 +50,7 @@ OSM = """<?xml version='1.0' encoding='UTF-8'?>
  <node id="2" lat="52.53" lon="13.41"><tag k="amenity" v="toilets"/></node>
  <node id="3" lat="52.54" lon="13.42"><tag k="amenity" v="atm"/><tag k="operator" v="Sparkasse"/></node>
  <node id="4" lat="52.55" lon="13.43"><tag k="amenity" v="police"/><tag k="name" v="Polizeiabschnitt 1"/></node>
+ <node id="5" lat="52.56" lon="13.44"><tag k="leisure" v="fitness_station"/></node>
  <node id="10" lat="52.35" lon="13.48"/>
  <node id="11" lat="52.35" lon="13.52"/>
  <node id="12" lat="52.37" lon="13.52"/>
@@ -86,7 +87,7 @@ class Build(unittest.TestCase):
             roma = db.execute("SELECT id FROM place WHERE name = 'Trattoria Roma'").fetchone()[0]
             tags = set(db.execute("SELECT key, value FROM tag WHERE place = ?", (roma,)).fetchall())
             self.assertEqual(tags, {("cuisine", "italian"), ("cuisine", "pizza"), ("feature", "aussen")})
-            self.assertEqual(db.execute("SELECT category FROM spot").fetchall(), [("toilets",)])
+            self.assertEqual(sorted(db.execute("SELECT category FROM spot").fetchall()), [("fitness_outdoor",), ("toilets",)])
             words = dict(db.execute("SELECT w, n FROM word").fetchall())
             self.assertIn("trattoria", words)
             self.assertIn("flughafen", words)
