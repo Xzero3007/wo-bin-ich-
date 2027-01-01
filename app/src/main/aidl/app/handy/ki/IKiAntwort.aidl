@@ -9,4 +9,6 @@ oneway interface IKiAntwort {
     void onFertig(String anfrageId, in Bundle ergebnis);
     void onFehler(String anfrageId, int code, String meldung);
     void onPause(String anfrageId, String grund, int wiederInSekunden);
+    // Since version 4. Always comes right before onFehler; an older app never notices it.
+    void onProblem(String anfrageId, in Bundle problem);
 }

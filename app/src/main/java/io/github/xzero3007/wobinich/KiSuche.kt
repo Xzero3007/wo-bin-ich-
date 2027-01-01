@@ -135,13 +135,21 @@ object KiSuche {
         }
         val id = UUID.randomUUID().toString()
         val antwort = CompletableDeferred<Pair<Bundle?, Int>>()
+        // Since version 4 the AI app says why, right before onFehler: grund and a sentence to show.
         var grund = ""
+        var satz = ""
         val rueck = object : IKiAntwort.Stub() {
             override fun onFortschritt(anfrageId: String?, prozent: Int, phase: String?) {}
             override fun onTeil(anfrageId: String?, neuerText: String?) {}
             override fun onFertig(anfrageId: String?, ergebnis: Bundle?) { if (anfrageId == id) antwort.complete(ergebnis to 0) }
             override fun onFehler(anfrageId: String?, code: Int, meldung: String?) {
-                if (anfrageId == id) { grund = meldung ?: ""; antwort.complete(null to code) }
+                if (anfrageId == id) { if (satz.isBlank()) satz = meldung ?: ""; antwort.complete(null to code) }
+            }
+            override fun onProblem(anfrageId: String?, problem: Bundle?) {
+                if (anfrageId == id && problem != null) {
+                    grund = problem.getString("grund") ?: ""
+                    satz = problem.getString("satz") ?: ""
+                }
             }
             override fun onPause(anfrageId: String?, grund: String?, wiederInSekunden: Int) { if (anfrageId == id) antwort.complete(null to 4) }
         }
@@ -151,11 +159,12 @@ object KiSuche {
             return Ergebnis.Fehler("Die KI braucht zu lange.")
         }
         if (ergebnis == null) {
-            if (code == 2 && grund.contains("modell_waehlen")) return Ergebnis.Fehler("Wähle in der KI-App zuerst ein Modell für die Suche.", kiOeffnen = true)
+            if (grund == "modell_waehlen") return Ergebnis.Fehler(satz.ifBlank { "Wähle in der KI-App zuerst ein Modell für die Suche." }, kiOeffnen = true)
+            if (satz.isNotBlank() && code != 5) return Ergebnis.Fehler(satz.take(300))
             return Ergebnis.Fehler(
                 when (code) {
                     1 -> "In der KI-App ist die Suche nicht freigegeben."
-                    2 -> if (grund == "modell_waehlen") "Wähle in der KI-App zuerst ein Modell für die Suche." else "In der KI-App fehlt das Modell."
+                    2 -> "In der KI-App fehlt das Modell."
                     3 -> "Die KI ist gerade beschäftigt."
                     4 -> "Gerade nicht möglich, später noch mal."
                     7 -> "Die KI hat das nicht verstanden."
