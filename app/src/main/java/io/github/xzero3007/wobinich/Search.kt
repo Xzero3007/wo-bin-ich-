@@ -174,6 +174,13 @@ object Search {
     /** The search file of the region the map shows now. */
     internal fun db(context: Context): SQLiteDatabase? = dbFor(context, Prefs.region(context))
 
+    /** True when a place or street name in the package holds this folded word (packages from schema 2). */
+    fun imNamen(context: Context, lat: Double, lon: Double, f: String): Boolean {
+        val db = dbAt(context, lat, lon) ?: return false
+        if (schema(db) < 2) return false
+        return runCatching { db.rawQuery("SELECT 1 FROM word WHERE w = ? LIMIT 1", arrayOf(f)).use { it.moveToFirst() } }.getOrDefault(false)
+    }
+
     /** The search file of the region holding this point (or the shown one). */
     internal fun dbAt(context: Context, lat: Double, lon: Double): SQLiteDatabase? =
         dbFor(context, Regions.at(context, lat, lon) ?: Prefs.region(context))

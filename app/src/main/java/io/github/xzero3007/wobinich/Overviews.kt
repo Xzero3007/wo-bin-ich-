@@ -39,6 +39,11 @@ data class OrtSuche(
     /** A dish ("Spaghetti"): places with these words in the name come first. */
     val gerichtWorte: List<String> = emptyList(),
     val gerichtText: String = "",
+    /**
+     * Common words the list does not read and no place name in the package
+     * holds ("krieg", "kindern"): not searched, but the AI may read them.
+     */
+    val ungedeutet: List<String> = emptyList(),
 ) {
     val empty get() = kategorien.isEmpty() && kuechen.isEmpty() && merkmale.isEmpty()
 
@@ -327,9 +332,10 @@ object Words {
      * Reads a search. Null unless it names a kind, a cuisine, a dish or a
      * feature ("italienische Küche", "pizza in Köln", "vegan", "Kuchen").
      * A word not on the list goes to [OrtSuche.suchworte]; [isTown] tells
-     * whether the words after "in" (or the rest) are a town's name.
+     * whether the words after "in" (or the rest) are a town's name, [inNamen]
+     * whether a place name in the package holds a (folded) word.
      */
-    fun parse(query: String, isTown: (String) -> Boolean = { false }): OrtSuche? {
+    fun parse(query: String, inNamen: (String) -> Boolean = { false }, isTown: (String) -> Boolean = { false }): OrtSuche? {
         val raw = query.trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
         if (raw.isEmpty()) return null
         var ort = ""
@@ -348,6 +354,7 @@ object Words {
         var sawKueche = false
         var kuchen = false
         val rest = ArrayList<String>()
+        val ungedeutet = ArrayList<String>()
         for ((i, w) in words.withIndex()) {
             val f = fold(w).trim('.', '!', '?')
             if (f.isEmpty() || f in FILLER) continue
@@ -368,6 +375,8 @@ object Words {
                 Kuechen.gericht(f) != null -> { if (gericht == null) gericht = Kuechen.gericht(f)!!.first }
                 start && prefixKueche(f) != null -> { if (kueche == null) kueche = prefixKueche(f) }
                 start && prefixOf(CATEGORY_WORDS, f) != null -> cats += prefixOf(CATEGORY_WORDS, f)!!
+                // A common word ("kindern") only as a name's word when a place is so called.
+                f in woerterbuch && !inNamen(f) -> ungedeutet += w
                 else -> rest += w
             }
         }
@@ -375,9 +384,11 @@ object Words {
         if (gericht != null && kueche == null) kueche = Kuechen.byId(gericht.kueche)
         if (cats.isEmpty() && kueche == null && features.isEmpty() && cuisines.isEmpty() && !sawKueche && gericht == null) return null
         // A town without "in": "pizza köln".
-        if (ort.isEmpty() && rest.isNotEmpty() && isTown(rest.joinToString(" "))) {
-            ort = rest.joinToString(" ")
+        val unread = words.filter { it in rest || it in ungedeutet }
+        if (ort.isEmpty() && unread.isNotEmpty() && isTown(unread.joinToString(" "))) {
+            ort = unread.joinToString(" ")
             rest.clear()
+            ungedeutet.clear()
         }
         // Fitness outdoors is the fitness place, not a terrace.
         if ("aussen" in features && cats.any { it in FITNESS }) {
@@ -401,6 +412,7 @@ object Words {
             kuecheOffen = sawKueche && k == null,
             gerichtWorte = gericht?.worte ?: emptyList(),
             gerichtText = gericht?.label ?: "",
+            ungedeutet = ungedeutet,
         )
     }
 

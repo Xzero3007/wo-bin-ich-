@@ -827,7 +827,7 @@ private fun App(
                                 t.eintrag.suche.copy(ort = ortName)
                             }
                         })
-                        ?: Words.parse(q, isTown) ?: return null
+                        ?: Words.parse(q, inNamen = { Search.imNamen(context, lat, lon, it) }, isTown = isTown) ?: return null
                     if (w.leer) return null
                     val (wLat, wLon) = w.ort.takeIf { it.isNotBlank() }?.let { Search.townNamed(context, it) }?.let { it.lat to it.lon }
                         ?: areaPick?.let { resolve(it, city) }?.let { it.lat to it.lon }
@@ -1320,7 +1320,7 @@ private fun App(
 
             // A whole sentence through the local AI app, only on a tap, and only when the
             // word list does not know every word.
-            val wordListKnows = u != null && u.suchworte.isEmpty() && !u.kuecheOffen
+            val wordListKnows = u != null && u.suchworte.isEmpty() && u.ungedeutet.isEmpty() && !u.kuecheOffen
             if (kiAvailable && selected == null && !whereOpen && category == null && query.trim().length >= 3 &&
                 (kind == Kind.ALL || kind == Kind.PLACE) && kiWish?.first != query && !wordListKnows && (gemerktHit == null || ignoreGemerktFor == query)
             ) {

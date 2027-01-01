@@ -48,6 +48,17 @@ class TippfehlerTest {
     }
 
     @Test
+    fun commonWordsAreNotSearchedAsNames() {
+        val s = Words.parse("wo krieg ich was zu essen mit kindern")!!
+        assertEquals(emptyList<String>(), s.suchworte)
+        assertEquals(listOf("krieg", "kindern"), s.ungedeutet)
+        // Unless a place is so called: "Kirche" in a name is a real search word.
+        assertEquals(listOf("kirche"), Words.parse("cafe kirche", inNamen = { it == "kirche" })!!.suchworte)
+        // Words the list of common words lacks stay search words ("xyzabc").
+        assertEquals(listOf("xyzabc"), Words.parse("cafe xyzabc")!!.suchworte)
+    }
+
+    @Test
     fun realTyposStillMended() {
         val known = Words.known.map { it to 1 }
         assertEquals("italienisch", Words.closest("italiensch", known))
