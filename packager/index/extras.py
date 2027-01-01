@@ -12,7 +12,7 @@ import re
 import unicodedata
 
 # Places without a name that are still worth listing: kept in the spot table.
-SPOT_CATEGORIES = {"toilets", "drinking_water", "defibrillator"}
+SPOT_CATEGORIES = {"toilets", "drinking_water", "defibrillator", "fitness_outdoor"}
 
 # Places that often have no name of their own but a brand or operator
 # ("Sparkasse", "DHL Packstation"): that stands in for the name.

@@ -11,13 +11,13 @@ data class Overview(val id: String, val name: String, val sub: String, val color
 }
 
 /**
- * What a search asks for, read from the typed words ("italienisch essen in
- * Köln"). The word list below fills it now; a local AI may fill the same
- * object later (format ort_suche of the AI app's interface). The search
- * behind it stays the same.
+ * What a search asks for, read from the typed words ("italienische Küche
+ * in Köln"), from a remembered search or from the local AI (art ort_suche
+ * of the AI app's interface). The search behind it is always the same.
  */
 data class OrtSuche(
     val kategorien: List<String> = emptyList(),
+    /** OpenStreetMap cuisine values to look for. */
     val kuechen: List<String> = emptyList(),
     val merkmale: List<String> = emptyList(),
     /** Words a name may hold instead of a cuisine tag ("pizzeria", "trattoria"). */
@@ -26,17 +26,81 @@ data class OrtSuche(
     val ort: String = "",
     /** Words that are none of the above: the text search gets them. */
     val suchworte: List<String> = emptyList(),
-    /** How the cuisines were named ("italienisch"), for [text]. */
+    /** How the cuisines were named when no [kueche] is known ("Eis"). */
     val kuechenText: List<String> = emptyList(),
+    /** A proper name the AI made out ("Flughafen Berlin Brandenburg"), searched as text. */
+    val name: String = "",
+    /** True when the local AI read it, not the word list. */
+    val vonKi: Boolean = false,
+    /** The cuisine by country or region ("italian"), see [Kuechen]; empty for none. */
+    val kueche: String = "",
+    /** "Küche" was typed without a country: the app asks which. */
+    val kuecheOffen: Boolean = false,
+    /** A dish ("Spaghetti"): places with these words in the name come first. */
+    val gerichtWorte: List<String> = emptyList(),
+    val gerichtText: String = "",
+    /**
+     * Common words the list does not read and no place name in the package
+     * holds ("krieg", "kindern"): not searched, but the AI may read them.
+     */
+    val ungedeutet: List<String> = emptyList(),
 ) {
     val empty get() = kategorien.isEmpty() && kuechen.isEmpty() && merkmale.isEmpty()
 
-    /** "Restaurant, Imbiss, italienisch" for the line above the results. */
-    fun text(): String = (
-        kategorien.map { Labels.of(it) } +
-            kuechenText.ifEmpty { kuechen.take(1).mapNotNull { Words.cuisineLabel(it) } } +
-            merkmale.map { Words.featureLabel(it) }
-        ).distinct().joinToString(", ") + if (ort.isNotBlank()) " in $ort" else ""
+    /** The wider cuisine ("arab" for Libanon), searched as a group of its own below. */
+    val aehnlich: Kueche? get() = Kuechen.byId(kueche)?.teilVon?.let { Kuechen.byId(it) }
+
+    /** The parts of the search as removable signs, in order. */
+    fun schilder(): List<Schild> = buildList {
+        kategorien.forEach { add(Schild(Schild.ART, it, Labels.of(it))) }
+        Kuechen.byId(kueche)?.let { add(Schild(Schild.KUECHE, it.id, "Küche: ${it.name}")) }
+            ?: run {
+                if (kuecheOffen) add(Schild(Schild.KUECHE, "", "Küche: ?"))
+                else kuechenText.forEach { add(Schild(Schild.KUECHE, it, it)) }
+            }
+        if (gerichtText.isNotBlank()) add(Schild(Schild.GERICHT, gerichtText, gerichtText))
+        merkmale.forEach { add(Schild(Schild.MERKMAL, it, Words.featureLabel(it))) }
+        if (name.isNotBlank()) add(Schild(Schild.NAME, name, "„$name“"))
+        suchworte.forEach { add(Schild(Schild.WORT, it, "„$it“")) }
+        if (ort.isNotBlank()) add(Schild(Schild.ORT, ort, "in $ort"))
+    }
+
+    /** "Restaurant, Imbiss, Küche: Italien" for a line or a list. */
+    fun text(): String = schilder().joinToString(", ") { it.label }
+
+    /** The search without one of its parts (a sign tapped away). */
+    fun ohne(s: Schild): OrtSuche = when (s.art) {
+        Schild.ART -> copy(kategorien = kategorien - s.wert)
+        Schild.KUECHE -> copy(kueche = "", kuecheOffen = false, kuechen = emptyList(), kuechenText = emptyList(), namensworte = emptyList())
+        Schild.GERICHT -> copy(gerichtWorte = emptyList(), gerichtText = "")
+        Schild.MERKMAL -> copy(merkmale = merkmale - s.wert)
+        Schild.NAME -> copy(name = "")
+        Schild.WORT -> copy(suchworte = suchworte - s.wert)
+        else -> copy(ort = "")
+    }
+
+    /** The same search with another cuisine ("Küche: Italien ▾" changed). */
+    fun mitKueche(k: Kueche): OrtSuche = copy(
+        kueche = k.id, kuecheOffen = false, kuechen = k.osm, kuechenText = emptyList(),
+        namensworte = Words.namensworteFor(k),
+        kategorien = kategorien.ifEmpty { listOf("restaurant", "fast_food") },
+    )
+
+    /** Nothing left to look for by kind. */
+    val leer get() = kategorien.isEmpty() && kuechen.isEmpty() && merkmale.isEmpty() && name.isBlank() && !kuecheOffen
+}
+
+/** One part of a search, shown as a sign with ×. */
+data class Schild(val art: String, val wert: String, val label: String) {
+    companion object {
+        const val ART = "art"
+        const val KUECHE = "kueche"
+        const val GERICHT = "gericht"
+        const val MERKMAL = "merkmal"
+        const val NAME = "name"
+        const val WORT = "wort"
+        const val ORT = "ort"
+    }
 }
 
 /** German names of the index categories. */
@@ -58,7 +122,7 @@ object Labels {
         "library" to "Bücherei", "university" to "Hochschule", "drinking_water" to "Trinkwasser",
         "parcel_locker" to "Paketstation", "laundry" to "Waschsalon", "market" to "Markt",
         "mall" to "Einkaufszentrum", "zoo" to "Zoo", "stadium" to "Stadion", "guest_house" to "Pension",
-        "hostel" to "Hostel", "camping" to "Camping",
+        "hostel" to "Hostel", "camping" to "Camping", "fitness_outdoor" to "Fitness draußen", "pastry" to "Konditorei",
     )
 
     fun of(category: String?) = MAP[category] ?: category ?: "Ort"
@@ -66,7 +130,7 @@ object Labels {
 
 object Overviews {
     /** Places of these kinds may have no name; they come from the package's spot table. */
-    val SPOTS = setOf("toilets", "drinking_water", "defibrillator")
+    val SPOTS = setOf("toilets", "drinking_water", "defibrillator", "fitness_outdoor")
 
     val GROUPS = listOf(
         Overview(
@@ -139,6 +203,7 @@ object Overviews {
             listOf(
                 PlaceType("Park", listOf("park")),
                 PlaceType("Fitness", listOf("gym", "sport", "swimming")),
+                PlaceType("Fitness draußen", listOf("fitness_outdoor")),
                 PlaceType("Kultur", listOf("culture", "sight")),
                 PlaceType("Zoo", listOf("zoo")),
                 PlaceType("Stadion", listOf("stadium")),
@@ -166,52 +231,18 @@ object Overviews {
  * Keys are folded (lower case, no accents), see [fold].
  */
 object Words {
-    private data class Cuisine(val values: List<String>, val label: String, val names: List<String> = emptyList())
-
     private val FOOD = listOf("restaurant", "fast_food")
 
-    private val CUISINES: Map<String, Cuisine> = buildMap {
-        fun add(words: String, c: Cuisine) = words.split(" ").forEach { put(it, c) }
-        add("italienisch italienische italienischen italiener italien", Cuisine(listOf("italian", "pizza", "italian_pizza"), "italienisch", listOf("pizzeria", "trattoria", "osteria", "ristorante")))
-        add("pizza pizzeria pizzen", Cuisine(listOf("pizza", "italian_pizza", "italian"), "Pizza", listOf("pizza", "pizzeria")))
-        add("pasta", Cuisine(listOf("italian", "pasta"), "Pasta", listOf("pasta", "trattoria")))
-        add("griechisch griechische grieche griechen", Cuisine(listOf("greek"), "griechisch", listOf("taverna", "taverne", "gyros")))
-        add("gyros", Cuisine(listOf("greek", "gyros"), "Gyros", listOf("gyros")))
-        add("turkisch turkische turke", Cuisine(listOf("turkish", "kebab"), "türkisch", listOf("kebap", "kebab")))
-        add("doner doener kebab kebap", Cuisine(listOf("kebab", "turkish"), "Döner", listOf("doner", "döner", "kebap", "kebab")))
-        add("asiatisch asiatische asiate", Cuisine(listOf("asian", "chinese", "vietnamese", "thai", "japanese", "korean", "sushi"), "asiatisch", listOf("asia", "wok")))
-        add("chinesisch chinesische chinese", Cuisine(listOf("chinese"), "chinesisch", listOf("china")))
-        add("japanisch japanische japaner", Cuisine(listOf("japanese", "sushi", "ramen"), "japanisch"))
-        add("sushi", Cuisine(listOf("sushi", "japanese"), "Sushi", listOf("sushi")))
-        add("ramen", Cuisine(listOf("ramen", "japanese"), "Ramen", listOf("ramen")))
-        add("thai thailandisch thailandische", Cuisine(listOf("thai"), "thailändisch", listOf("thai")))
-        add("vietnamesisch vietnamesische vietnamese", Cuisine(listOf("vietnamese"), "vietnamesisch", listOf("pho")))
-        add("koreanisch koreanische", Cuisine(listOf("korean"), "koreanisch"))
-        add("indisch indische inder", Cuisine(listOf("indian"), "indisch"))
-        add("mexikanisch mexikanische mexikaner", Cuisine(listOf("mexican", "tex-mex"), "mexikanisch", listOf("taco", "burrito")))
-        add("spanisch spanische tapas", Cuisine(listOf("spanish", "tapas"), "spanisch", listOf("tapas", "bodega")))
-        add("portugiesisch portugiesische", Cuisine(listOf("portuguese"), "portugiesisch"))
-        add("franzosisch franzosische franzose", Cuisine(listOf("french"), "französisch", listOf("bistro", "brasserie")))
-        add("deutsch deutsche gutburgerlich regional", Cuisine(listOf("german", "regional"), "deutsch", listOf("brauhaus", "gasthaus", "gasthof")))
-        add("burger burgers", Cuisine(listOf("burger"), "Burger", listOf("burger")))
-        add("steak steaks steakhaus steakhouse", Cuisine(listOf("steak_house"), "Steak", listOf("steak")))
-        add("fisch meeresfruchte", Cuisine(listOf("fish", "seafood", "fish_and_chips"), "Fisch", listOf("fisch")))
-        add("libanesisch libanesische arabisch arabische", Cuisine(listOf("lebanese", "arab", "middle_eastern"), "arabisch"))
-        add("falafel", Cuisine(listOf("falafel", "lebanese"), "Falafel", listOf("falafel")))
-        add("persisch persische", Cuisine(listOf("persian"), "persisch"))
-        add("balkan kroatisch serbisch", Cuisine(listOf("balkan", "croatian", "serbian"), "Balkan"))
-        add("polnisch polnische", Cuisine(listOf("polish"), "polnisch"))
-        add("afrikanisch afrikanische athiopisch", Cuisine(listOf("african", "ethiopian", "eritrean"), "afrikanisch"))
-        add("amerikanisch amerikanische", Cuisine(listOf("american", "burger"), "amerikanisch"))
-        add("hahnchen chicken", Cuisine(listOf("chicken"), "Hähnchen", listOf("chicken", "hähnchen")))
-        add("currywurst wurst", Cuisine(listOf("sausage", "german"), "Wurst", listOf("currywurst", "wurst")))
-    }
+    /** "Küche" in all spellings: a direction of food, never cake. */
+    private val KUECHE_WORTE = setOf("kuche", "kueche")
+    private val KUCHEN_WORTE = setOf("kuchen", "torte", "torten", "nachtisch", "dessert", "desserts", "nachspeise", "konditorei", "patisserie")
+    private val KUCHEN_ARTEN = listOf("cafe", "bakery", "pastry")
 
     private val CATEGORY_WORDS: Map<String, List<String>> = buildMap {
         fun add(words: String, ids: List<String>) = words.split(" ").forEach { put(it, ids) }
         add("essen restaurant restaurants lokal speisen mittagessen abendessen", FOOD)
         add("imbiss imbisse fastfood schnellimbiss", listOf("fast_food"))
-        add("cafe cafes kaffee kuchen fruhstuck", listOf("cafe"))
+        add("cafe cafes kaffee fruhstuck", listOf("cafe"))
         add("eis eiscafe eisdiele", listOf("cafe"))
         add("bar bars kneipe kneipen pub pubs trinken biergarten", listOf("bar"))
         add("backer backerei brotchen", listOf("bakery"))
@@ -227,14 +258,18 @@ object Words {
         add("toilette toiletten klo wc", listOf("toilets"))
         add("geldautomat bankautomat", listOf("atm", "bank"))
         add("hotel hotels ubernachten", listOf("hotel", "guest_house", "hostel"))
+        add("fitness fitnessstudio gym sport training", listOf("gym", "sport"))
+        add("trimm trimmdich calisthenics outdoorfitness fitnessplatz fitnessgerate", listOf("fitness_outdoor"))
     }
 
     private val EIS = setOf("eis", "eiscafe", "eisdiele")
+    private val FITNESS = setOf("gym", "sport", "swimming")
 
     private val FEATURE_WORDS = mapOf(
         "vegan" to "vegan", "vegane" to "vegan", "veganes" to "vegan",
         "vegetarisch" to "vegetarisch", "vegetarische" to "vegetarisch", "veggie" to "vegetarisch",
-        "draussen" to "aussen", "draußen" to "aussen", "außen" to "aussen", "terrasse" to "aussen", "aussen" to "aussen", "biergarten" to "aussen",
+        "draussen" to "aussen", "draußen" to "aussen", "außen" to "aussen", "aussen" to "aussen", "terrasse" to "aussen",
+        "outdoor" to "aussen", "freien" to "aussen", "biergarten" to "aussen",
         "24h" to "24h", "nachts" to "24h",
     )
 
@@ -254,21 +289,55 @@ object Words {
 
     fun featureLabel(f: String) = FEATURE_LABELS[f] ?: f
 
-    fun cuisineLabel(value: String): String? = CUISINES.values.firstOrNull { value == it.values.first() }?.label
+    /** The cuisine whose first OpenStreetMap value this is. */
+    fun kuecheFor(value: String): Kueche? = Kuechen.alle().firstOrNull { it.osm.firstOrNull() == value }
+        ?: Kuechen.alle().firstOrNull { value in it.osm }
 
-    /** Every word the list knows, folded: the typo search tries them too. */
-    val known: Set<String> get() = CUISINES.keys + CATEGORY_WORDS.keys + FEATURE_WORDS.keys
+    fun cuisineLabel(value: String): String? = kuecheFor(value)?.name
+
+    /** Words in names that stand for a cuisine: its own, and its name ("Libanon"). */
+    fun namensworteFor(k: Kueche): List<String> =
+        (k.namensworte + k.name.lowercase()).filter { it.length >= 4 }.distinct()
+
+    /** Words in names that stand for these cuisines ("pizzeria" for pizza). */
+    fun namesFor(values: List<String>): List<String> =
+        Kuechen.alle().filter { c -> c.osm.firstOrNull() in values }.flatMap { namensworteFor(it) }.distinct()
+
+    /** Every cuisine value the list knows, in a fixed order. */
+    fun cuisineValues(): List<String> = Kuechen.alle().flatMap { it.osm }.distinct()
 
     /**
-     * Reads a search. Null unless it names a kind, a cuisine or a feature
-     * ("italienisch essen", "pizza", "vegan in Köln"). A word not on the
-     * list goes to [OrtSuche.suchworte]; [isTown] tells whether the words
-     * after "in" (or the last ones) are a town's name.
+     * Common German words, folded (assets/woerter.txt, loaded at the start):
+     * a word that is one of them is never taken for a typo ("kirche" is not
+     * "kimchi", "nichts" not "nachos").
      */
-    fun parse(query: String, isTown: (String) -> Boolean = { false }): OrtSuche? {
+    @Volatile var woerterbuch: Set<String> = emptySet()
+
+    /** Every word the list knows, folded: the typo search tries them too. */
+    val known: Set<String>
+        get() {
+            val eigene = Kuechen.eigene
+            knownCache?.let { (von, set) -> if (von === eigene) return set }
+            val set = Kuechen.alle().flatMap { it.worte() }.toSet() + Kuechen.GERICHTE.flatMap { g -> g.worte.map { fold(it) } } +
+                CATEGORY_WORDS.keys + FEATURE_WORDS.keys + KUCHEN_WORTE + KUECHE_WORTE
+            knownCache = eigene to set
+            return set
+        }
+    @Volatile private var knownCache: Pair<List<Kueche>, Set<String>>? = null
+
+    /** True when the word (folded) is one the list knows by itself ("indisch", not "indosch"). */
+    fun isKnown(f: String) = f in known
+
+    /**
+     * Reads a search. Null unless it names a kind, a cuisine, a dish or a
+     * feature ("italienische Küche", "pizza in Köln", "vegan", "Kuchen").
+     * A word not on the list goes to [OrtSuche.suchworte]; [isTown] tells
+     * whether the words after "in" (or the rest) are a town's name, [inNamen]
+     * whether a place name in the package holds a (folded) word.
+     */
+    fun parse(query: String, inNamen: (String) -> Boolean = { false }, isTown: (String) -> Boolean = { false }): OrtSuche? {
         val raw = query.trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
         if (raw.isEmpty()) return null
-        // "… in Köln": what follows "in" is the town when it is one.
         var ort = ""
         var words = raw
         val inAt = raw.indexOfLast { fold(it) == "in" }
@@ -277,37 +346,81 @@ object Words {
             if (isTown(name)) { ort = name; words = raw.take(inAt) }
         }
         val cats = LinkedHashSet<String>()
-        val cuisines = LinkedHashSet<String>()
         val features = LinkedHashSet<String>()
-        val names = LinkedHashSet<String>()
         val labels = LinkedHashSet<String>()
+        val cuisines = LinkedHashSet<String>()
+        var kueche: Kueche? = null
+        var gericht: Gericht? = null
+        var sawKueche = false
+        var kuchen = false
         val rest = ArrayList<String>()
+        val ungedeutet = ArrayList<String>()
         for ((i, w) in words.withIndex()) {
             val f = fold(w).trim('.', '!', '?')
             if (f.isEmpty() || f in FILLER) continue
             val last = i == words.size - 1
-            val c = CUISINES[f] ?: if (last) prefixOf(CUISINES, f) else null
-            val k = CATEGORY_WORDS[f] ?: if (last) prefixOf(CATEGORY_WORDS, f) else null
-            val ft = FEATURE_WORDS[f]
+            // Whole words first; a word's start only while typing the last one,
+            // and only when it has no umlaut ("küch" is not "kuchen").
+            val start = last && w.lowercase().trim('.', '!', '?') == f && f.length >= 4
             when {
-                c != null -> { cuisines += c.values; names += c.names; labels += c.label }
-                ft != null && k == null -> features += ft
-                k != null -> { cats += k; if (f in EIS) { cuisines += "ice_cream"; labels += "Eis" }; ft?.let { features += it } }
+                f == "kuche" || f == "kueche" || (w.lowercase() == "küchen") -> sawKueche = true
+                f in KUCHEN_WORTE -> kuchen = true
+                Kuechen.zuWort(f) != null -> { val k = Kuechen.zuWort(f)!!; if (kueche == null) kueche = k }
+                CATEGORY_WORDS[f] != null -> {
+                    cats += CATEGORY_WORDS.getValue(f)
+                    if (f in EIS) { cuisines += "ice_cream"; labels += "Eis" }
+                    FEATURE_WORDS[f]?.let { features += it }
+                }
+                FEATURE_WORDS[f] != null -> features += FEATURE_WORDS.getValue(f)
+                Kuechen.gericht(f) != null -> { if (gericht == null) gericht = Kuechen.gericht(f)!!.first }
+                start && prefixKueche(f) != null -> { if (kueche == null) kueche = prefixKueche(f) }
+                start && prefixOf(CATEGORY_WORDS, f) != null -> cats += prefixOf(CATEGORY_WORDS, f)!!
+                // A common word ("kindern") only as a name's word when a place is so called.
+                f in woerterbuch && !inNamen(f) -> ungedeutet += w
                 else -> rest += w
             }
         }
-        if (cats.isEmpty() && cuisines.isEmpty() && features.isEmpty()) return null
+        if (kuchen) { cats += KUCHEN_ARTEN; labels += "Nachspeise" }
+        if (gericht != null && kueche == null) kueche = Kuechen.byId(gericht.kueche)
+        if (cats.isEmpty() && kueche == null && features.isEmpty() && cuisines.isEmpty() && !sawKueche && gericht == null) return null
         // A town without "in": "pizza köln".
-        if (ort.isEmpty() && rest.isNotEmpty() && isTown(rest.joinToString(" "))) {
-            ort = rest.joinToString(" ")
+        val unread = words.filter { it in rest || it in ungedeutet }
+        if (ort.isEmpty() && unread.isNotEmpty() && isTown(unread.joinToString(" "))) {
+            ort = unread.joinToString(" ")
             rest.clear()
+            ungedeutet.clear()
         }
-        // A cuisine or a feature alone means somewhere to eat.
+        // Fitness outdoors is the fitness place, not a terrace.
+        if ("aussen" in features && cats.any { it in FITNESS }) {
+            features -= "aussen"
+            cats.removeAll(FITNESS)
+            cats += "fitness_outdoor"
+        }
+        val k = kueche
+        if (k != null) cuisines += k.osm
+        // A cuisine, a dish, "Küche" or a feature alone means somewhere to eat.
         if (cats.isEmpty()) cats += if ("ice_cream" in cuisines) listOf("cafe") else FOOD
-        return OrtSuche(cats.toList(), cuisines.toList(), features.toList(), names.toList(), ort, rest, labels.toList())
+        return OrtSuche(
+            kategorien = cats.toList(),
+            kuechen = cuisines.toList(),
+            merkmale = features.toList(),
+            namensworte = k?.let { namensworteFor(it) } ?: emptyList(),
+            ort = ort,
+            suchworte = rest,
+            kuechenText = labels.toList(),
+            kueche = k?.id ?: "",
+            kuecheOffen = sawKueche && k == null,
+            gerichtWorte = gericht?.worte ?: emptyList(),
+            gerichtText = gericht?.label ?: "",
+            ungedeutet = ungedeutet,
+        )
     }
 
-    /** The one entry whose key starts with a word of 4 letters or more (typing "italie"). */
+    /** The one cuisine one of whose words starts with a word of 4 letters or more ("italie"). */
+    private fun prefixKueche(f: String): Kueche? =
+        Kuechen.alle().filter { k -> k.worte().any { it.startsWith(f) } }.distinctBy { it.id }.singleOrNull()
+
+    /** The one entry whose key starts with a word of 4 letters or more. */
     private fun <T> prefixOf(map: Map<String, T>, f: String): T? {
         if (f.length < 4) return null
         val hits = map.filterKeys { it.startsWith(f) }.values.distinct()
@@ -344,13 +457,27 @@ object Words {
     /** How many edits a word of this length may have: 1 up to 5 letters, 2 from 6. */
     fun allowed(length: Int) = if (length < 6) 1 else 2
 
+    /**
+     * True when [typed] may be a typo of [word]: the same first letter, and
+     * no more edits than the shorter of the two words allows ("kindern" is
+     * not "inder", "pizzaria" is "pizzeria").
+     */
+    fun tippfehler(typed: String, word: String): Boolean {
+        if (typed.isEmpty() || word.isEmpty() || typed[0] != word[0]) return false
+        if (typed in woerterbuch && typed !in known) return false
+        // Two edits only between long words: short German words lie one or
+        // two letters apart all the time ("frisch", "fisch").
+        val kurz = minOf(typed.length, word.length)
+        val max = if (kurz < 4) 0 else if (kurz < 8) 1 else 2
+        return distance(typed, word, max) <= max
+    }
+
     /** The best of [candidates] (word, how often) for a typed word, or null. */
     fun closest(word: String, candidates: List<Pair<String, Int>>): String? {
         val max = allowed(word.length)
         return candidates.asSequence()
-            .filter { it.first != word }
+            .filter { it.first != word && tippfehler(word, it.first) }
             .map { Triple(it.first, distance(word, it.first, max), it.second) }
-            .filter { it.second <= max }
             .sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenByDescending { it.third })
             .firstOrNull()?.first
     }

@@ -78,6 +78,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -97,6 +98,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -667,6 +669,24 @@ private fun App(
     var textOnlyFor by remember { mutableStateOf<String?>(null) }
     var corrected by remember { mutableStateOf<String?>(null) }
     var oldPackage by remember { mutableStateOf(false) }
+    // The local AI app (search in plain words): there and trusted; what it read
+    // for which search; while it reads; why it could not.
+    var kiAvailable by remember { mutableStateOf(false) }
+    var kiWish by remember { mutableStateOf<Pair<String, OrtSuche>?>(null) }
+    var kiBusy by remember { mutableStateOf(false) }
+    var kiError by remember { mutableStateOf<String?>(null) }
+    val kiScope = androidx.compose.runtime.rememberCoroutineScope()
+    // Signs tapped away or a cuisine changed, for this search; a remembered search that
+    // fits (and the search for which it was tapped away); how far the search looked.
+    var editWish by remember { mutableStateOf<Pair<String, OrtSuche>?>(null) }
+    var gemerktHit by remember { mutableStateOf<Treffer?>(null) }
+    var ignoreGemerktFor by remember { mutableStateOf<String?>(null) }
+    var radiusUsed by remember { mutableStateOf(0.0) }
+    var kuechePick by remember { mutableStateOf(false) }
+    var kuechenNah by remember { mutableStateOf<List<Kueche>>(emptyList()) }
+    var gemerktOpen by remember { mutableStateOf(false) }
+    var kuechenOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Listen.kuechenLaden(context) }; runCatching { Listen.woerterLaden(context) } } }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
     var searched by remember { mutableStateOf(false) }
@@ -768,7 +788,11 @@ private fun App(
     LaunchedEffect(city) { if (areaPick?.type == Area.DISTRICT && areaPick?.town?.name != city.name) areaPick = null }
 
     // Searches run on the phone's search package, a moment after typing stops.
-    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, textOnlyFor, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
+    LaunchedEffect(searchFocused) {
+        if (searchFocused) kiAvailable = withContext(Dispatchers.IO) { KiSuche.verfuegbar(context) }
+    }
+    LaunchedEffect(query) { kiError = null }
+    LaunchedEffect(query, category, state.revision, city, kind, number, areaPick, textOnlyFor, kiWish, editWish, ignoreGemerktFor, gemerktOpen, kuechenOpen, if (areaPick?.type == Area.VIEW) mapRest.value else null) {
         if (keepResults[0]) { keepResults[0] = false; return@LaunchedEffect }
         val cat = category
         if (query.isBlank() && cat == null) {
@@ -781,6 +805,8 @@ private fun App(
         var wish: OrtSuche? = null
         var mended: String? = null
         var old = false
+        var hit: Treffer? = null
+        var used = 0.0
         val found = withContext(Dispatchers.IO) {
             runCatching {
                 fun plain(q: String) =
@@ -790,18 +816,35 @@ private fun App(
                 // around the map's middle (or the named town, or the picked district).
                 fun byKind(q: String): List<Place>? {
                     if (kind != Kind.ALL && kind != Kind.PLACE) return null
-                    val w = Words.parse(q) { Search.townNamed(context, it) != null } ?: return null
+                    val isTown: (String) -> Boolean = { Search.townNamed(context, it) != null }
+                    // Changed by hand, read by the AI, remembered (Fest, then Zuletzt), the word list.
+                    val w = editWish?.takeIf { it.first == q }?.second
+                        ?: kiWish?.takeIf { it.first == q }?.second
+                        ?: (if (ignoreGemerktFor == q) null else {
+                            val (ohne, ortName) = Gemerkt.ohneOrt(q, isTown)
+                            Gemerkt.finde(ohne, Listen.gemerkt(context))?.let { t ->
+                                hit = t
+                                t.eintrag.suche.copy(ort = ortName)
+                            }
+                        })
+                        ?: Words.parse(q, inNamen = { Search.imNamen(context, lat, lon, it) }, isTown = isTown) ?: return null
+                    if (w.leer) return null
                     val (wLat, wLon) = w.ort.takeIf { it.isNotBlank() }?.let { Search.townNamed(context, it) }?.let { it.lat to it.lon }
                         ?: areaPick?.let { resolve(it, city) }?.let { it.lat to it.lon }
                         ?: (if (Search.metres(lat, lon, city.lat, city.lon) > 20_000) city.lat to city.lon else lat to lon)
                     wish = w
                     old = !Search.hasExtras(context, wLat, wLon)
-                    return Search.kinds(context, w, wLat, wLon, from = "map")
+                    val (places, r) = Search.kindsUmkreis(context, w, wLat, wLon, from = "map")
+                    used = r
+                    return places
                 }
                 when {
                     cat != null -> Search.nearby(context, cat.ids, lat, lon)
                     else -> {
-                        val kinds = if (textOnlyFor == query) null else byKind(query)
+                        val kinds0 = if (textOnlyFor == query) null else byKind(query)
+                        // A name the AI made out ("Flughafen Berlin Brandenburg") is searched as text too.
+                        val named = wish?.name?.takeIf { it.isNotBlank() && textOnlyFor != query }?.let { plain(it) } ?: emptyList()
+                        val kinds = if (kinds0 == null && named.isEmpty()) null else (kinds0 ?: emptyList()) + named.filter { n -> kinds0?.none { it.id == n.id } ?: true }
                         var list = (kinds ?: emptyList()) + plain(query).filter { p -> kinds?.none { it.id == p.id } ?: true }
                         if (list.isEmpty()) {
                             Search.correct(context, query, lat, lon)?.let { c ->
@@ -818,6 +861,9 @@ private fun App(
         understood = wish
         corrected = mended
         oldPackage = old
+        gemerktHit = hit
+        radiusUsed = used
+        hit?.let { t -> withContext(Dispatchers.IO) { runCatching { Listen.speichern(context, Gemerkt.benutzt(Listen.gemerkt(context), t.eintrag, System.currentTimeMillis())) } } }
         results = found
         searched = true
         selected = null
@@ -1218,6 +1264,108 @@ private fun App(
                 }
             }
 
+            // What the search looks for, as signs to tap away; the cuisine can be changed.
+            val u = understood
+            if (u != null && selected == null && !whereOpen && category == null && query.isNotBlank()) {
+                fun change(n: OrtSuche) {
+                    if (n.leer) { editWish = null; textOnlyFor = query } else editWish = query to n
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item { Text(if (u.vonKi) "Gesucht (KI):" else "Gesucht:", style = MaterialTheme.typography.labelMedium) }
+                    gemerktHit?.takeIf { it.aehnlich }?.let { t ->
+                        item {
+                            AssistChip(
+                                onClick = { ignoreGemerktFor = query; editWish = null },
+                                label = { Text("wie: ${t.eintrag.text}") },
+                                trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Nicht so") },
+                            )
+                        }
+                    }
+                    items(u.schilder(), key = { it.art + ":" + it.wert }) { sch ->
+                        if (sch.art == Schild.KUECHE) {
+                            AssistChip(
+                                onClick = {
+                                    val (la, lo) = center()
+                                    kiScope.launch {
+                                        kuechenNah = withContext(Dispatchers.IO) {
+                                            runCatching { Search.cuisinesAround(context, la, lo).mapNotNull { Words.kuecheFor(it) }.distinctBy { it.id } }.getOrDefault(emptyList())
+                                        }
+                                        kuechePick = true
+                                    }
+                                },
+                                label = { Text(sch.label + " ▾") },
+                                trailingIcon = {
+                                    Icon(Icons.Filled.Close, contentDescription = "Weg", modifier = Modifier.clickable { change(u.ohne(sch)) })
+                                },
+                            )
+                        } else {
+                            AssistChip(
+                                onClick = { change(u.ohne(sch)) },
+                                label = { Text(sch.label) },
+                                trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Weg") },
+                            )
+                        }
+                    }
+                    if (radiusUsed > 0) item { Text("Umkreis ${(radiusUsed / 1000).toInt()} km", style = MaterialTheme.typography.labelMedium) }
+                    if (u.vonKi || gemerktHit != null) item { TextButton(onClick = { gemerktOpen = true }) { Text("Gemerkt ›") } }
+                }
+                if (oldPackage) {
+                    Text(
+                        "Das Suchpaket auf dem Handy ist älter und kennt noch keine Küchen: nur über Namen wie Pizzeria. Unter Pakete neu laden, wenn es auf dem Server neu gebaut ist.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // A whole sentence through the local AI app, only on a tap, and only when the
+            // word list does not know every word.
+            val wordListKnows = u != null && u.suchworte.isEmpty() && u.ungedeutet.isEmpty() && !u.kuecheOffen
+            if (kiAvailable && selected == null && !whereOpen && category == null && query.trim().length >= 3 &&
+                (kind == Kind.ALL || kind == Kind.PLACE) && kiWish?.first != query && !wordListKnows && (gemerktHit == null || ignoreGemerktFor == query)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        kiBusy -> Text("KI liest …", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp))
+                        else -> TextButton(onClick = {
+                            val asked = query
+                            val (la, lo) = center()
+                            kiBusy = true
+                            kiError = null
+                            kiScope.launch {
+                                val top = withContext(Dispatchers.IO) { runCatching { Search.topCuisines(context, la, lo) }.getOrDefault(emptyList()) }
+                                when (val r = KiSuche.fragen(context, asked, top)) {
+                                    is KiSuche.Ergebnis.Verstanden -> {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                Listen.modellGesehen(context, r.modell)
+                                                if (Listen.zuletztAn(context)) {
+                                                    val (ohne, _) = Gemerkt.ohneOrt(asked) { Search.townNamed(context, it) != null }
+                                                    Listen.speichern(context, Gemerkt.merken(Listen.gemerkt(context), ohne, r.suche.copy(ort = ""), System.currentTimeMillis()))
+                                                }
+                                            }
+                                        }
+                                        textOnlyFor = null; editWish = null; kiWish = asked to r.suche
+                                    }
+                                    is KiSuche.Ergebnis.Freigabe -> {
+                                        KiSuche.freigabeOeffnen(context, r.intent)
+                                        kiError = "Erlaube die Suche in der KI-App, dann noch einmal tippen."
+                                    }
+                                    is KiSuche.Ergebnis.Fehler -> {
+                                        kiError = r.text
+                                        if (r.kiOeffnen) KiSuche.kiAppOeffnen(context)
+                                    }
+                                }
+                                kiBusy = false
+                            }
+                        }) { Text("Satz mit KI deuten") }
+                    }
+                    kiError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
             if (selected == null && !whereOpen && (query.isNotBlank() || category != null)) {
                 Card(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     when {
@@ -1228,8 +1376,12 @@ private fun App(
                         searched && results.isEmpty() -> Text(
                             when {
                                 category != null -> "Nichts in der Nähe der Kartenmitte gefunden (1,5 km)."
-                                understood != null -> "Nichts zu „${understood?.text()}“ im Umkreis von 30 km gefunden." +
-                                    if (oldPackage) " Das Suchpaket auf dem Handy ist älter und kennt noch keine Küchen: lade es unter Pakete neu, wenn es auf dem Server neu gebaut ist." else ""
+                                understood != null -> {
+                                    val km = (radiusUsed.takeIf { it > 0 } ?: 30_000.0) / 1000
+                                    val k = Kuechen.byId(understood?.kueche)
+                                    if (k != null) "Keine ${Kuechen.alsText(k)} im Umkreis von ${km.toInt()} km gefunden."
+                                    else "Nichts zu „${understood?.text()}“ im Umkreis von ${km.toInt()} km gefunden."
+                                }
                                 kind == Kind.ALL && areaPick == null -> "Nichts in ${city.name} gefunden. Für eine andere Stadt: Straße und Stadt, z. B. „Kurfürstendamm 10, Berlin“."
                                 else -> "Nichts gefunden (${kind.label}, ${areaPick?.label ?: city.name}). Unter „Wo?“ geht auch „Überall“ oder eine andere Stadt."
                             },
@@ -1246,26 +1398,6 @@ private fun App(
                                     )
                                 }
                             }
-                            understood?.let { u ->
-                                item {
-                                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "Verstanden: ${u.text()}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(onClick = { textOnlyFor = query }) { Text("Als Text suchen") }
-                                    }
-                                    if (oldPackage) {
-                                        Text(
-                                            "Älteres Suchpaket: Küchen nur über den Namen (Pizzeria, Trattoria). Unter Pakete neu laden, wenn es auf dem Server neu gebaut ist.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                        )
-                                    }
-                                }
-                            }
                             corrected?.let { c ->
                                 item {
                                     Text(
@@ -1275,7 +1407,14 @@ private fun App(
                                     )
                                 }
                             }
-                            items(results, key = { it.id }) { p ->
+                            itemsIndexed(results, key = { _, it -> it.id }) { i, p ->
+                                if (p.gruppe.isNotBlank() && (i == 0 || results[i - 1].gruppe != p.gruppe)) {
+                                    Text(
+                                        p.gruppe,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+                                    )
+                                }
                                 fun show() {
                                     focus.clearFocus()
                                     selected = p
@@ -1604,14 +1743,26 @@ private fun App(
             BackHandler { clearSearch() }
         }
 
-        if (showPackages && report == null) {
+        if (showPackages && report == null && !gemerktOpen && !kuechenOpen) {
             BackHandler { showPackages = false }
             PackagesScreen(
                 state = state,
                 onClose = { showPackages = false },
                 onShow = { onShowRegion(it); Packages.changed(); showPackages = false },
                 onReport = { report = it },
+                onGemerkt = { gemerktOpen = true },
+                onKuechen = { kuechenOpen = true },
             )
+        }
+        if (gemerktOpen) GemerktScreen(onClose = { gemerktOpen = false })
+        if (kuechenOpen) KuechenScreen(onClose = { kuechenOpen = false })
+        if (kuechePick) {
+            ModalBottomSheet(onDismissRequest = { kuechePick = false }) {
+                KuechePicker(kuechenNah) { k ->
+                    understood?.let { editWish = query to it.mitKueche(k) }
+                    kuechePick = false
+                }
+            }
         }
 
         report?.let { r ->
@@ -1683,7 +1834,14 @@ private fun PlaceRow(p: Place, onClick: () -> Unit, onComplete: (() -> Unit)? = 
 }
 
 @Composable
-private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (String) -> Unit, onReport: (Report) -> Unit) {
+private fun PackagesScreen(
+    state: PackagesState,
+    onClose: () -> Unit,
+    onShow: (String) -> Unit,
+    onReport: (Report) -> Unit,
+    onGemerkt: () -> Unit = {},
+    onKuechen: () -> Unit = {},
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var server by remember { mutableStateOf(Prefs.server(context)) }
@@ -1700,6 +1858,11 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
                 Text("Einstellungen", style = MaterialTheme.typography.headlineSmall)
             }
             ReportsCard(onOpen = onReport)
+            Text("Suche", style = MaterialTheme.typography.titleLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onGemerkt) { Text("Gemerkte Suchen") }
+                OutlinedButton(onClick = onKuechen) { Text("Küchen") }
+            }
             Text("Pakete", style = MaterialTheme.typography.titleLarge)
             Text("Karte, Routing und Suche kommen von deinem Server zu Hause und werden nur im WLAN geladen. Das Laden läuft im Hintergrund weiter, auch wenn du die App schließt, und macht nach einem Abbruch dort weiter, wo es war.")
             OutlinedTextField(
@@ -1775,7 +1938,7 @@ private fun PackagesScreen(state: PackagesState, onClose: () -> Unit, onShow: (S
             }
             }
             Text(
-                "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles.",
+                "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles. Wortliste für Tippfehler: FrequencyWords von Hermit Dave (CC BY-SA 4.0).",
                 style = MaterialTheme.typography.bodySmall,
             )
             // Version and the credits the data needs; not on the map itself.

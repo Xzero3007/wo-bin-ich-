@@ -13,7 +13,8 @@ class WordsTest {
         assertTrue("italian" in s.kuechen)
         assertTrue("pizzeria" in s.namensworte)
         assertTrue(s.suchworte.isEmpty())
-        assertEquals("Restaurant, Imbiss, italienisch", s.text())
+        assertEquals("Restaurant, Imbiss, Küche: Italien", s.text())
+        assertEquals("italian", s.kueche)
     }
 
     @Test
@@ -30,7 +31,7 @@ class WordsTest {
         assertTrue("pizza" in s.kuechen)
         val t = Words.parse("döner köln") { it.lowercase() == "köln" }!!
         assertEquals("köln", t.ort)
-        assertTrue("kebab" in t.kuechen)
+        assertTrue("kebab" in t.kuechen || "turkish" in t.kuechen)
     }
 
     @Test

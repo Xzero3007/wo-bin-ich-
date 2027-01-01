@@ -30,6 +30,16 @@ signed with a public test key. Later ones carry a certificate history from
 that key to the private one, so they install over the old app and its data
 stays; the test key can no longer sign updates for them.
 
+## Search in plain words (local AI)
+
+When the local AI app is on the phone and signed with the one expected
+certificate, the search shows "Satz mit KI deuten" when the word list does not know every word. A tap sends only the
+typed text and the app's lists of kinds, cuisines and features (art
+`ort_suche`); never the position, favourites or past searches. The answer
+is checked against those lists (`KiAntwort.kt`) and only steers the
+offline search; the AI names no places. Without the AI app nothing
+changes: the word list (`Overviews.kt`) reads "italienisch essen" by itself.
+
 ## Goals
 
 - **Offline first:** map, address search, nearby places (bars, gyms,
@@ -73,6 +83,9 @@ See [docs/PLAN.md](docs/PLAN.md) for the phases.
   Datenlizenz Deutschland – Zero – Version 2.0. See
   [packager/README.md](packager/README.md#complete-addresses).
 - Public transport routing by [Transitous](https://transitous.org/sources/).
+- Common German words for the typo mending (`app/src/main/assets/woerter.txt`,
+  the 20,000 most frequent, folded): [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
+  by Hermit Dave, CC BY-SA 4.0.
 
 ## Licence
 

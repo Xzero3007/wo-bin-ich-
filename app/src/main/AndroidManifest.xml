@@ -11,6 +11,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Only the local AI app may be seen (search in plain words); it is
+         bound by package and checked by its certificate (KiSuche.kt). -->
+    <queries>
+        <package android:name="${kiPaket}" />
+    </queries>
+
     <!-- usesCleartextTraffic: the packages come from the home server over
          plain http on the home network (http://<server>:8088). -->
     <application

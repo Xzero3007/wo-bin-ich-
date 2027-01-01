@@ -87,7 +87,7 @@ they keep working with a new package:
 | --- | --- |
 | `tag` | per place: `cuisine` (OSM `cuisine`, one row per value: `italian;pizza` gives two), `feature` (`vegetarisch`, `vegan`, `aussen`, `24h`, `notaufnahme`, `iata`, `rollstuhl`) and `alt` (`alt_name`, `short_name`, `official_name`, `loc_name`, `name:de`, `iata`) |
 | `alt_search` | FTS4 over the other names, docid = the place's id ("BER" finds the airport) |
-| `spot` | places without a name: toilets, drinking water, defibrillators |
+| `spot` | places without a name: toilets, drinking water, defibrillators, outdoor fitness stations |
 | `word` | every word of the names, folded (lower case, no accents), with its count, for the app's typo search |
 
 Places mapped as multipolygons (big airports, hospitals, zoos) are taken

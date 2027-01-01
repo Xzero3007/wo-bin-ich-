@@ -17,6 +17,11 @@ android {
         // The routing engine is native code: only the phones' 64-bit ARM
         // build goes in, which keeps the APK small.
         ndk { abiFilters += listOf("arm64-v8a") }
+        // The local AI app it may ask (search in plain words): its package
+        // and the SHA-256 of the one certificate it must be signed with.
+        buildConfigField("String", "KI_PAKET", "\"app.handy.ki\"")
+        buildConfigField("String", "KI_SIEGEL", "\"c7cf6e8a0c62e3b9c77d0e0eef8614c2cb5c761ebbe67e95decaf9ad7a6ca510\"")
+        manifestPlaceholders["kiPaket"] = "app.handy.ki"
     }
 
     buildTypes {
@@ -36,6 +41,8 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+        aidl = true
     }
     packaging {
         // MapLibre and Valhalla may both bring the C++ runtime.

@@ -67,5 +67,8 @@
   "tourism=guest_house": "guest_house",
   "tourism=apartment": "guest_house",
   "tourism=camp_site": "camping",
-  "tourism=caravan_site": "camping"
+  "tourism=caravan_site": "camping",
+  "leisure=fitness_station": "fitness_outdoor",
+  "shop=confectionery": "pastry",
+  "shop=pastry": "pastry"
 }

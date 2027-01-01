@@ -27,6 +27,8 @@ data class Place(
     val distance: Double,
     /** Other names it goes by ("BER"), from packages of schema 2. */
     val also: List<String> = emptyList(),
+    /** The group it is listed under ("ähnlich: arabisch"); empty for the first. */
+    val gruppe: String = "",
 ) {
     val title: String
         get() = when (kind) {
@@ -171,6 +173,13 @@ object Search {
 
     /** The search file of the region the map shows now. */
     internal fun db(context: Context): SQLiteDatabase? = dbFor(context, Prefs.region(context))
+
+    /** True when a place or street name in the package holds this folded word (packages from schema 2). */
+    fun imNamen(context: Context, lat: Double, lon: Double, f: String): Boolean {
+        val db = dbAt(context, lat, lon) ?: return false
+        if (schema(db) < 2) return false
+        return runCatching { db.rawQuery("SELECT 1 FROM word WHERE w = ? LIMIT 1", arrayOf(f)).use { it.moveToFirst() } }.getOrDefault(false)
+    }
 
     /** The search file of the region holding this point (or the shown one). */
     internal fun dbAt(context: Context, lat: Double, lon: Double): SQLiteDatabase? =
@@ -687,6 +696,24 @@ object Search {
         }.getOrNull() ?: 1
     }
 
+    private val cuisineCache = java.util.WeakHashMap<SQLiteDatabase, List<String>>()
+
+    /** The package's 150 most frequent cuisines (for the local AI's list); empty for older packages. */
+    @Synchronized
+    fun topCuisines(context: Context, lat: Double, lon: Double): List<String> {
+        val db = dbAt(context, lat, lon) ?: return emptyList()
+        if (schema(db) < 2) return emptyList()
+        return cuisineCache.getOrPut(db) {
+            runCatching {
+                db.rawQuery("SELECT value FROM tag WHERE key = 'cuisine' GROUP BY value ORDER BY count(*) DESC LIMIT 150", null).use { c ->
+                    val out = ArrayList<String>()
+                    while (c.moveToNext()) out += c.getString(0)
+                    out
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
     /** True when the package around this point is new enough for the overviews' new kinds. */
     fun hasExtras(context: Context, lat: Double, lon: Double): Boolean = dbAt(context, lat, lon)?.let { schema(it) >= 2 } ?: false
 
@@ -755,21 +782,76 @@ object Search {
         enough: Int = 10,
         limit: Int = 150,
         from: String = "overview",
-    ): List<Place> = cancellable(from) {
-        val db = dbAt(context, lat, lon) ?: return@cancellable emptyList()
-        val v2 = schema(db) >= 2
-        val cats = s.kategorien.filter { v2 || it in SCHEMA1 }
-        if (cats.isEmpty() || (!v2 && s.merkmale.isNotEmpty())) return@cancellable emptyList()
-        var hits = emptyList<Place>()
-        for (r in radii) {
-            hits = kindsIn(db, v2, s, cats, lat, lon, r, limit)
-            if (hits.size >= enough) break
+    ): List<Place> = kindsUmkreis(context, s, lat, lon, radii, enough, limit, from).first
+
+    /**
+     * [kinds] and how far it looked (metres). A dish comes first ("Spaghetti"
+     * in the name), then its cuisine as "vermutlich auch"; a regional cuisine
+     * ("Sizilien") first, then the wider one as "ähnlich: …". Nothing found
+     * for a named cuisine stays empty: no other places in its stead.
+     */
+    fun kindsUmkreis(
+        context: Context,
+        s: OrtSuche,
+        lat: Double,
+        lon: Double,
+        radii: List<Double> = listOf(2_000.0, 10_000.0, 30_000.0),
+        enough: Int = 10,
+        limit: Int = 150,
+        from: String = "overview",
+    ): Pair<List<Place>, Double> {
+        var used = radii.last()
+        val list = cancellable(from) {
+            val db = dbAt(context, lat, lon) ?: return@cancellable emptyList()
+            val v2 = schema(db) >= 2
+            val cats = s.kategorien.filter { v2 || it in SCHEMA1 }
+            if (cats.isEmpty() || (!v2 && s.merkmale.isNotEmpty())) return@cancellable emptyList()
+            fun search(q: OrtSuche, label: String): List<Place> {
+                var hits = emptyList<Place>()
+                for (r in radii) {
+                    hits = kindsIn(db, v2, q, cats, lat, lon, r, limit)
+                    used = r
+                    if (hits.size >= enough) break
+                }
+                return hits.map { it.copy(gruppe = label) }
+            }
+            val kueche = Kuechen.byId(s.kueche)
+            val groups = ArrayList<List<Place>>()
+            if (s.gerichtWorte.isNotEmpty()) {
+                groups += search(s.copy(kuechen = emptyList(), namensworte = s.gerichtWorte), "")
+                if (s.kuechen.isNotEmpty()) groups += search(s.copy(gerichtWorte = emptyList()), "vermutlich auch: " + (kueche?.let { Kuechen.alsText(it) } ?: "ähnliche Küche"))
+            } else {
+                groups += search(s, "")
+            }
+            s.aehnlich?.let { p ->
+                groups += search(s.copy(kueche = p.id, kuechen = p.osm, namensworte = Words.namensworteFor(p), gerichtWorte = emptyList()), "ähnlich: " + Kuechen.alsText(p))
+            }
+            var hits = ArrayList<Place>()
+            for (g in groups) for (p in g) if (hits.none { it.id == p.id }) hits += p
+            if ("airport" in cats) {
+                val scheduled = tagged(db, hits.map { it.id }, "feature", "iata")
+                hits = ArrayList(hits.sortedBy { it.id !in scheduled })
+            }
+            withAlso(db, hits)
         }
-        if ("airport" in cats) {
-            val scheduled = tagged(db, hits.map { it.id }, "feature", "iata")
-            hits = hits.sortedBy { it.id !in scheduled }
-        }
-        withAlso(db, hits)
+        return list to used
+    }
+
+    /** Cuisines of the places to eat around a point, most frequent first (for "Welche Küche?"). */
+    fun cuisinesAround(context: Context, lat: Double, lon: Double, radius: Double = 10_000.0): List<String> {
+        val db = dbAt(context, lat, lon) ?: return emptyList()
+        if (schema(db) < 2) return emptyList()
+        return runCatching {
+            db.rawQuery(
+                "SELECT t.value, count(*) c FROM place p JOIN tag t ON t.place = p.id WHERE p.cell IN (${cellsAround(lat, lon, radius).joinToString(",")}) " +
+                    "AND p.kind = 'poi' AND p.category IN ('restaurant', 'fast_food') AND t.key = 'cuisine' GROUP BY t.value ORDER BY c DESC LIMIT 30",
+                null,
+            ).use { c ->
+                val out = ArrayList<String>()
+                while (c.moveToNext()) out += c.getString(0)
+                out
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun kindsIn(db: SQLiteDatabase, v2: Boolean, s: OrtSuche, cats: List<String>, lat: Double, lon: Double, radius: Double, limit: Int): List<Place> {
