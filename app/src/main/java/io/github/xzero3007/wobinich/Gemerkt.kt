@@ -24,7 +24,7 @@ object Gemerkt {
 
     /** Upper and lower case, spaces and end marks do not count. */
     fun key(text: String): String =
-        text.lowercase().trim().trim('.', '!', '?').split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString(" ")
+        java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC).lowercase().trim().trim('.', '!', '?').split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString(" ")
 
     /**
      * The remembered search for [text] (the town already taken off): first
