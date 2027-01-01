@@ -83,6 +83,9 @@ See [docs/PLAN.md](docs/PLAN.md) for the phases.
   Datenlizenz Deutschland – Zero – Version 2.0. See
   [packager/README.md](packager/README.md#complete-addresses).
 - Public transport routing by [Transitous](https://transitous.org/sources/).
+- Common German words for the typo mending (`app/src/main/assets/woerter.txt`,
+  the 20,000 most frequent, folded): [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
+  by Hermit Dave, CC BY-SA 4.0.
 
 ## Licence
 

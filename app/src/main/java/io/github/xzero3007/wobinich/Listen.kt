@@ -94,6 +94,14 @@ object Listen {
     // --- Own cuisines ---
 
     /** Reads the own cuisines into [Kuechen.eigene]; call once at the start. */
+    /** The common words the typo mending leaves alone (assets/woerter.txt). */
+    fun woerterLaden(context: Context) {
+        if (Words.woerterbuch.isNotEmpty()) return
+        Words.woerterbuch = context.assets.open("woerter.txt").bufferedReader().useLines { lines ->
+            lines.filter { it.isNotBlank() && !it.startsWith("#") }.toHashSet()
+        }
+    }
+
     fun kuechenLaden(context: Context) {
         Kuechen.eigene = runCatching {
             val f = kuechenFile(context)

@@ -686,7 +686,7 @@ private fun App(
     var kuechenNah by remember { mutableStateOf<List<Kueche>>(emptyList()) }
     var gemerktOpen by remember { mutableStateOf(false) }
     var kuechenOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Listen.kuechenLaden(context) } } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Listen.kuechenLaden(context) }; runCatching { Listen.woerterLaden(context) } } }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var selected by remember { mutableStateOf<Place?>(null) }
     var searched by remember { mutableStateOf(false) }
@@ -1938,7 +1938,7 @@ private fun PackagesScreen(
             }
             }
             Text(
-                "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles.",
+                "Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Karte © OpenMapTiles. Wortliste für Tippfehler: FrequencyWords von Hermit Dave (CC BY-SA 4.0).",
                 style = MaterialTheme.typography.bodySmall,
             )
             // Version and the credits the data needs; not on the map itself.

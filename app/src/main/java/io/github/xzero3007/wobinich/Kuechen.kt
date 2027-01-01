@@ -146,7 +146,7 @@ object Kuechen {
         if (f.length < 5) return null
         for (g in GERICHTE) for (w in g.worte) {
             val fw = Words.fold(w)
-            if (fw.length >= 5 && Words.distance(f, fw, Words.allowed(fw.length)) <= Words.allowed(fw.length)) return g to w
+            if (fw.length >= 5 && Words.tippfehler(f, fw)) return g to w
         }
         return null
     }

@@ -301,10 +301,24 @@ object Words {
     /** Every cuisine value the list knows, in a fixed order. */
     fun cuisineValues(): List<String> = Kuechen.alle().flatMap { it.osm }.distinct()
 
+    /**
+     * Common German words, folded (assets/woerter.txt, loaded at the start):
+     * a word that is one of them is never taken for a typo ("kirche" is not
+     * "kimchi", "nichts" not "nachos").
+     */
+    @Volatile var woerterbuch: Set<String> = emptySet()
+
     /** Every word the list knows, folded: the typo search tries them too. */
     val known: Set<String>
-        get() = Kuechen.alle().flatMap { it.worte() }.toSet() + Kuechen.GERICHTE.flatMap { g -> g.worte.map { fold(it) } } +
-            CATEGORY_WORDS.keys + FEATURE_WORDS.keys + KUCHEN_WORTE + KUECHE_WORTE
+        get() {
+            val eigene = Kuechen.eigene
+            knownCache?.let { (von, set) -> if (von === eigene) return set }
+            val set = Kuechen.alle().flatMap { it.worte() }.toSet() + Kuechen.GERICHTE.flatMap { g -> g.worte.map { fold(it) } } +
+                CATEGORY_WORDS.keys + FEATURE_WORDS.keys + KUCHEN_WORTE + KUECHE_WORTE
+            knownCache = eigene to set
+            return set
+        }
+    @Volatile private var knownCache: Pair<List<Kueche>, Set<String>>? = null
 
     /** True when the word (folded) is one the list knows by itself ("indisch", not "indosch"). */
     fun isKnown(f: String) = f in known
@@ -431,13 +445,27 @@ object Words {
     /** How many edits a word of this length may have: 1 up to 5 letters, 2 from 6. */
     fun allowed(length: Int) = if (length < 6) 1 else 2
 
+    /**
+     * True when [typed] may be a typo of [word]: the same first letter, and
+     * no more edits than the shorter of the two words allows ("kindern" is
+     * not "inder", "pizzaria" is "pizzeria").
+     */
+    fun tippfehler(typed: String, word: String): Boolean {
+        if (typed.isEmpty() || word.isEmpty() || typed[0] != word[0]) return false
+        if (typed in woerterbuch && typed !in known) return false
+        // Two edits only between long words: short German words lie one or
+        // two letters apart all the time ("frisch", "fisch").
+        val kurz = minOf(typed.length, word.length)
+        val max = if (kurz < 4) 0 else if (kurz < 8) 1 else 2
+        return distance(typed, word, max) <= max
+    }
+
     /** The best of [candidates] (word, how often) for a typed word, or null. */
     fun closest(word: String, candidates: List<Pair<String, Int>>): String? {
         val max = allowed(word.length)
         return candidates.asSequence()
-            .filter { it.first != word }
+            .filter { it.first != word && tippfehler(word, it.first) }
             .map { Triple(it.first, distance(word, it.first, max), it.second) }
-            .filter { it.second <= max }
             .sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenByDescending { it.third })
             .firstOrNull()?.first
     }

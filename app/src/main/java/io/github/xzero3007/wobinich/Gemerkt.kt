@@ -51,7 +51,7 @@ object Gemerkt {
             val exact = rest.indexOf(w)
             if (exact >= 0) { rest.removeAt(exact); continue }
             if (w.length < 4 || Words.isKnown(w)) return false
-            val i = rest.indexOfFirst { o -> o.length >= 4 && Words.distance(w, o, Words.allowed(o.length)) <= Words.allowed(o.length) }
+            val i = rest.indexOfFirst { o -> o.length >= 4 && Words.tippfehler(w, o) }
             if (i < 0) return false
             rest.removeAt(i)
         }
