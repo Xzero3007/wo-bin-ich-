@@ -1893,7 +1893,7 @@ private fun PackagesScreen(
                 }) { Text("Selbst verbinden") }
             }
 
-            if (!Packages.onHomeNetwork(context)) {
+            if (selbst && !Packages.onHomeNetwork(context)) {
                 Text("Gerade nicht im WLAN: Downloads sind gesperrt.", color = MaterialTheme.colorScheme.error)
             }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

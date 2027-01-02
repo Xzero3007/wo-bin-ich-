@@ -124,7 +124,7 @@ object Packages {
         _state.update {
             it.copy(
                 busy = true, error = null, progress = it.progress ?: 0f,
-                status = if (onHomeNetwork(context)) "Download startet …" else "Wartet auf WLAN …",
+                status = if (!Netz.selbst(context) || onHomeNetwork(context)) "Download startet …" else "Wartet auf WLAN …",
             )
         }
     }
