@@ -70,6 +70,22 @@ class KuecheTest {
     }
 
     @Test
+    fun umlautInBothForms() {
+        val zwei = "Ku\u0308che" // u plus two dots, as some keyboards send it
+        for (k in listOf("Küche", zwei, "Kueche", "KÜCHE")) {
+            assertEquals(k, "italian", Words.parse("italienische $k")!!.kueche)
+            assertEquals(k, "lebanese", Words.parse("libanesische $k")!!.kueche)
+            assertTrue(k, Words.parse(k)!!.kuecheOffen)
+        }
+        for (k in listOf("Küchen", "Ku\u0308chen")) assertTrue(k, Words.parse(k)!!.kuecheOffen)
+        assertTrue("pastry" in Words.parse("Kuchen")!!.kategorien)
+        assertEquals("", Words.parse("Kuchen")!!.kueche)
+        assertNull(Words.parse("ku\u0308ch")?.kategorien?.firstOrNull { it == "pastry" })
+        assertEquals("turkish", Words.parse("tu\u0308rkische Küche")!!.kueche)
+        assertEquals(Gemerkt.key("italienische Küche"), Gemerkt.key("italienische Ku\u0308che"))
+    }
+
+    @Test
     fun outdoorFitness() {
         val s = Words.parse("outdoor fitness")!!
         assertEquals(listOf("fitness_outdoor"), s.kategorien)

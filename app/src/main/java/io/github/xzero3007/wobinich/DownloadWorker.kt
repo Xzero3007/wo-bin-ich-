@@ -34,7 +34,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val one = inputData.getString(REGION)
-        val regions = if (one != null) listOf(one) else runCatching { Packages.outdated(ctx) }.getOrElse { return Result.retry() }
+        // With the emergency switch the app goes out itself: only on Wi-Fi at home.
+        if (Netz.selbst(ctx) && !Packages.onHomeNetwork(ctx)) {
+            return if (one == null) Result.success() else { Packages.report(status = "Wartet auf WLAN …"); Result.retry() }
+        }
+        val regions = if (one != null) listOf(one) else runCatching { Packages.outdated(ctx) }.getOrElse { e ->
+            // A switch that is off in the hub is no reason to try again and again.
+            return if (e is HubKarte.HubFehler && e.grund != "netz") Result.success() else Result.retry()
+
+        }
         if (regions.isEmpty()) return Result.success()
         // Android may refuse a foreground service started from the background
         // (the nightly run, a retry): then it runs in shorter turns and
@@ -43,7 +51,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         var last = 0L
         return try {
             for (r in regions) {
-                Packages.fetch(ctx, r, stopped = { isStopped }) { what, part ->
+                Packages.fetch(ctx, r, nachts = one == null, stopped = { isStopped }) { what, part ->
                     Packages.report(status = "Lade $what …", progress = part)
                     val now = System.currentTimeMillis()
                     if (now - last > 1500) {
@@ -51,15 +59,23 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         runCatching { notify(ctx, info(what, part)) }
                     }
                 }
-                Packages.loaded(ctx, r)
+                Packages.loaded(ctx, r, nachts = one == null)
             }
             Result.success()
         } catch (e: Exception) {
-            if (runAttemptCount < 20 && (e is java.io.IOException || e.message?.contains("neu geladen") == true)) {
+            // Only a broken connection is worth another try, not a switch that is off in the hub.
+            // "nicht_zuhause" after a start (the Wi-Fi went away midway) is worth a later try too;
+            // at the first tap its sentence is shown and the half file kept for next time.
+            val nochmal = e !is HubKarte.HubFehler || e.grund == "netz" || (e.grund == "nicht_zuhause" && runAttemptCount > 0)
+            if (nochmal && runAttemptCount < 20 && (e is java.io.IOException || e.message?.contains("neu geladen") == true)) {
                 Packages.report(status = "Unterbrochen, geht gleich weiter …")
                 Result.retry()
+            } else if (one == null && e is HubKarte.HubFehler) {
+                // At night: stop quietly (not at home, switched off in the hub).
+                Packages.report(busy = false)
+                Result.success()
             } else {
-                Packages.report(error = e.message ?: e.toString(), busy = false)
+                Packages.report(error = e.message ?: e.toString(), busy = false, hub = e is HubKarte.HubFehler && HubKarte.zumHub(e.grund))
                 Result.failure()
             }
         }
@@ -99,17 +115,29 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         }
 
-        /** Loads one region now (or as soon as there is Wi-Fi). */
+        /**
+         * Loads one region now. Through the hub with no network condition:
+         * GrapheneOS may show this app no network at all (its right
+         * "Netzwerk" taken away), and the hub checks by itself that it is at
+         * home. Only the emergency switch waits for Wi-Fi here.
+         */
         fun start(context: Context, regionId: String) {
+            val bedingung = Constraints.Builder()
+            if (Netz.selbst(context)) bedingung.setRequiredNetworkType(NetworkType.UNMETERED)
             val req = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setInputData(workDataOf(REGION to regionId))
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+                .setConstraints(bedingung.build())
                 .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork("download-$regionId", ExistingWorkPolicy.KEEP, req)
         }
 
-        /** The nightly update: once a day, first around 3 am, on Wi-Fi while charging. Off removes it. */
+        /**
+         * The nightly update: once a day, first around 3 am, while charging.
+         * No network condition (see [start]); the hub says when it is not at
+         * home, and with the emergency switch the worker looks for Wi-Fi itself.
+         * Off removes it.
+         */
         fun schedule(context: Context) {
             val wm = WorkManager.getInstance(context)
             if (!Prefs.nightly(context)) {
@@ -123,12 +151,12 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 .setInitialDelay(Duration.between(now, at).toMinutes(), TimeUnit.MINUTES)
                 .setConstraints(
                     Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.UNMETERED)
                         .setRequiresCharging(true)
                         .build(),
                 )
                 .build()
-            wm.enqueueUniquePeriodicWork(NIGHTLY, ExistingPeriodicWorkPolicy.KEEP, req)
+            // UPDATE, not KEEP: a nightly job from an older version still waits for Wi-Fi.
+            wm.enqueueUniquePeriodicWork(NIGHTLY, ExistingPeriodicWorkPolicy.UPDATE, req)
         }
     }
 }

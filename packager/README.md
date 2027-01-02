@@ -44,16 +44,23 @@ Needs only Docker (on Unraid: built in, no Compose plugin needed).
 
 ```sh
 cp .env.example .env        # optional: DATA_DIR, PORT
-./update.sh koeln           # build and publish Köln, starts the file server
+./update.sh koeln           # build and publish Köln
 ./update.sh berlin          # build and publish Berlin
 ./update.sh nordrhein-westfalen   # a whole state (the names are the keys in regions.json)
 ./update.sh all             # every region, one after the other
 ./update.sh deutschland index   # only the search index again (after it failed), map and routing kept
 ```
 
-The file server (container `wo-bin-ich-serve`, nginx) answers on
-`http://<server>:8095/`; `manifest.json` lists the regions. `compose.yaml`
-does the same for those who prefer Docker Compose.
+The finished files land in `$DATA_DIR/public` (`manifest.json` lists the
+regions). The app does not fetch them itself: the hub does, from
+the home server's `gc-tv-sync` with the
+folder mounted read-only at `/karten`, and every request carries a proof
+made with the hub's key (`GET /v1/maps`, `GET /v1/maps/<region>/<file>`).
+
+Only for the app's emergency switch is there still the plain file server
+(container `wo-bin-ich-serve`, nginx, no proof, on `http://<server>:8095/`):
+`update.sh` starts it only with `SERVE=yes` (in `.env` or in front of the
+call). `compose.yaml` holds the same for Docker Compose.
 
 On Unraid: put this folder on a share (for example
 `/mnt/user/appdata/wo-bin-ich/repo/packager`) and add `./update.sh koeln` as

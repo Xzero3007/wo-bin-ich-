@@ -62,6 +62,8 @@ object Transit {
             "&numItineraries=5&language=de&detailedTransfers=false" +
             (at?.let { "&time=" + URLEncoder.encode(it.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString(), "UTF-8") } ?: "") +
             (if (arriveBy) "&arriveBy=true" else "")
+        if (!Netz.selbst(context)) return parse(durchHub(context, "plan", query))
+        Netz.pruefen(context)
         // v6 is the current plan; an older server may only know v5.
         var lastError: String? = null
         for (v in listOf("v6", "v5")) {
@@ -87,10 +89,19 @@ object Transit {
         throw RouteError("Transitous kennt die Anfrage nicht ($lastError).")
     }
 
+    /** A Transitous answer through the hub; its sentence when it cannot. */
+    private fun durchHub(context: Context, art: String, query: String): String = try {
+        HubKarte.bahn(context, art, query)
+    } catch (e: HubKarte.HubFehler) {
+        throw RouteError(e.message ?: "Der Hub konnte Bus und Bahn nicht fragen.", e.grund)
+    }
+
     /** The next departures at a stop, found by its place (Transitous looks within 150 m). Online, only when a stop is tapped. */
     fun departures(context: Context, at: Pt): List<Departure> {
         val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
         val query = "center=${at.lat},${at.lon}&radius=150&n=12&language=de"
+        if (!Netz.selbst(context)) return parseDepartures(durchHub(context, "stoptimes", query))
+        Netz.pruefen(context)
         for (v in listOf("v6", "v5")) {
             val conn = URL("$BASE/$v/stoptimes?$query").openConnection() as HttpURLConnection
             try {

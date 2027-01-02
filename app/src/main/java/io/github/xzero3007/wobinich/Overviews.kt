@@ -336,7 +336,8 @@ object Words {
      * whether a place name in the package holds a (folded) word.
      */
     fun parse(query: String, inNamen: (String) -> Boolean = { false }, isTown: (String) -> Boolean = { false }): OrtSuche? {
-        val raw = query.trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+        // "ü" may come as u plus two dots (some keyboards, pasted text): one form for the checks below.
+        val raw = Normalizer.normalize(query, Normalizer.Form.NFC).trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
         if (raw.isEmpty()) return null
         var ort = ""
         var words = raw

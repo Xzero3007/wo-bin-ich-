@@ -5,7 +5,10 @@
 #   ./update.sh deutschland index   (only the search index and publishing,
 #                          with the files already downloaded: after a failed
 #                          index step, without building map and routing again)
-# Starts the file server too, if it is not running yet.
+# The maps go out through gc-tv-sync to the hub (it proves who asks). The
+# plain file server (nginx, no proof) starts only with SERVE=yes, in .env or
+# in front of the call (SERVE=yes sh ./update.sh koeln), for the app's
+# emergency switch.
 # For Unraid's User Scripts, e.g. monthly: /path/to/packager/update.sh koeln
 set -eu
 cd "$(dirname "$0")"
@@ -94,11 +97,11 @@ fi
 step "publish: hand the files to the file server"
 run wo-bin-ich-packager /app/manifest.py
 
-if ! docker ps --format '{{.Names}}' | grep -qx wo-bin-ich-serve; then
+if [ "${SERVE:-no}" = yes ] && ! docker ps --format '{{.Names}}' | grep -qx wo-bin-ich-serve; then
   step "start file server on port $PORT"
   docker rm -f wo-bin-ich-serve >/dev/null 2>&1 || true
   docker run -d --name wo-bin-ich-serve --restart unless-stopped \
     -p "$PORT:80" -v "$DATA_DIR/public:/usr/share/nginx/html:ro" nginx:1.27-alpine >/dev/null
 fi
 step done
-echo "   all in $(( ($(date +%s) - START) / 60 )) min; files: http://<this-server>:$PORT/manifest.json"
+echo "   all in $(( ($(date +%s) - START) / 60 )) min; files in $DATA_DIR/public (the hub gets them through gc-tv-sync)"

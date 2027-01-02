@@ -22,6 +22,13 @@ android {
         buildConfigField("String", "KI_PAKET", "\"app.handy.ki\"")
         buildConfigField("String", "KI_SIEGEL", "\"c7cf6e8a0c62e3b9c77d0e0eef8614c2cb5c761ebbe67e95decaf9ad7a6ca510\"")
         manifestPlaceholders["kiPaket"] = "app.handy.ki"
+        // The hub, the only way out (maps, bus and train), and its certificate.
+        // A local check build may pass -PhubSiegel=<sha256> for a hub signed otherwise;
+        // the builds on GitHub always take the owner's.
+        val hubSiegel = (project.findProperty("hubSiegel") as String?) ?: "c7cf6e8a0c62e3b9c77d0e0eef8614c2cb5c761ebbe67e95decaf9ad7a6ca510"
+        buildConfigField("String", "HUB_PAKET", "\"app.handy.hub\"")
+        buildConfigField("String", "HUB_SIEGEL", "\"$hubSiegel\"")
+        manifestPlaceholders["hubPaket"] = "app.handy.hub"
     }
 
     buildTypes {
