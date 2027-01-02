@@ -92,7 +92,8 @@ object KiSuche {
                     }
                     connection = c
                     val intent = Intent("app.handy.ki.DIENST").setPackage(BuildConfig.KI_PAKET)
-                    val bound = runCatching { app.bindService(intent, c, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+                    // BIND_IMPORTANT: the AI app gets all cores, as the app in front (without it the fastest was missing).
+                    val bound = runCatching { app.bindService(intent, c, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT) }.getOrDefault(false)
                     if (!bound && cont.isActive) cont.resume(null)
                 }
             } ?: return Ergebnis.Fehler("Die KI-App antwortet nicht.")
